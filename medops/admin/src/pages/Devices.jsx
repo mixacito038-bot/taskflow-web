@@ -262,6 +262,7 @@ export default function Devices() {
   const [batchResult, setBatchResult] = useState(null) // 批量删除后有删不掉的：{ deleted, blocked }
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [toDept, setToDept] = useState('')   // 批量调拨的目标科室
 
   function load() {
     api('/admin/devices').then(res => setList(asList(res).map(normDevice))).catch(setErr)
@@ -316,17 +317,21 @@ export default function Devices() {
   async function batch(action, status) {
     const ids = [...sel]
     if (!ids.length) return
+    const toName = toDept ? deptName(toDept) : ''
     const ask = action === 'delete'
       ? `删除选中的 ${ids.length} 台设备？\n没有巡检记录的直接删除；巡检过的不能删，会列出来，可以一键改为停用或报废。`
-      : `把选中的 ${ids.length} 台设备改为「${devStatusText(status)}」？`
+      : action === 'transfer'
+        ? `把选中的 ${ids.length} 台设备调拨到「${toName}」？\n以后由「${toName}」的巡检员巡检；已签好的历史月报不受影响（原科室月报里仍保留这台设备，注明现属科室）。`
+        : `把选中的 ${ids.length} 台设备改为「${devStatusText(status)}」？`
     if (!confirm(ask)) return
     setErr(null)
     setNotice('')
     setBusy(true)
     try {
-      const res = await api('/admin/devices/batch', { method: 'POST', body: { ids, action, status } })
+      const res = await api('/admin/devices/batch', { method: 'POST', body: { ids, action, status, deptId: action === 'transfer' ? toDept : undefined } })
       setSel(new Set())
-      if (action === 'delete') {
+      if (action === 'transfer') { setNotice(`已把 ${res.updated.length} 台设备调拨到「${toName}」`); setToDept('') }
+      else if (action === 'delete') {
         if (res.blocked?.length) setBatchResult(res)
         else setNotice(`已删除 ${res.deleted.length} 台设备`)
       } else setNotice(`已把 ${res.updated.length} 台设备改为「${devStatusText(status)}」`)
@@ -376,6 +381,15 @@ export default function Devices() {
           {DEVICE_STATUS.map(([v, t]) => (
             <button key={v} className="btn-ghost !bg-white !px-2.5 !py-1 text-xs" disabled={busy} onClick={() => batch('status', v)}>{t}</button>
           ))}
+          {onDepts.length > 1 && (<>
+            <span className="mx-1 h-4 w-px bg-slate-300" aria-hidden="true" />
+            {/* 拆分科室（比如把门诊的设备从麻醉科搬到「麻醉科（门诊）」）时一次调拨一批 */}
+            <select className="inp !w-auto !py-1 text-xs" value={toDept} onChange={e => setToDept(e.target.value)} aria-label="调拨到哪个科室">
+              <option value="">调拨到…</option>
+              {onDepts.map(d => <option key={d.id} value={String(d.id)}>{deptOptLabel(d)}</option>)}
+            </select>
+            <button className="btn-ghost !bg-white !px-2.5 !py-1 text-xs" disabled={busy || !toDept} onClick={() => batch('transfer')}>调拨</button>
+          </>)}
           <span className="mx-1 h-4 w-px bg-slate-300" aria-hidden="true" />
           <button className="btn-danger !px-2.5 !py-1 text-xs" disabled={busy} onClick={() => batch('delete')}>批量删除</button>
           {sel.size < shown.length && (

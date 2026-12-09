@@ -5,7 +5,7 @@ import { useDepts, useServerTime, deptOptLabel } from '../hooks'
 import { ErrorTip } from '../components/ui'
 
 export default function ExportPage() {
-  const { filterDepts, deptName, error: deptErr } = useDepts()
+  const { filterDepts, deptName, hasKids, error: deptErr } = useDepts()
   const time = useServerTime()
   const [deptId, setDeptId] = useState('')
   const [month, setMonth] = useState('')
@@ -25,8 +25,15 @@ export default function ExportPage() {
     if (!month) return setErr({ message: '请选择月份' })
     setBusy(true)
     try {
-      await download(`/export/monthly.xlsx?deptId=${deptId}&month=${month}`, `巡检月报_${deptName(deptId)}_${month}.xlsx`)
-      setDone(`已生成 ${deptName(deptId)} ${month} 月报，请查看浏览器下载`)
+      if (deptId.startsWith('tree:')) {
+        /* 上级科室 + 全部下属合成一个 Excel：第 1 张汇总，后面每个科室各自的巡检记录、异常、签字 */
+        const id = deptId.slice(5)
+        await download(`/export/monthly-tree.xlsx?deptId=${id}&month=${month}`, `巡检月报_${deptName(id)}（含下属科室）_${month}.xlsx`)
+        setDone(`已生成 ${deptName(id)}（含下属科室）${month} 合并月报，请查看浏览器下载`)
+      } else {
+        await download(`/export/monthly.xlsx?deptId=${deptId}&month=${month}`, `巡检月报_${deptName(deptId)}_${month}.xlsx`)
+        setDone(`已生成 ${deptName(deptId)} ${month} 月报，请查看浏览器下载`)
+      }
     } catch (e2) { setErr(e2) } finally { setBusy(false) }
   }
 
@@ -46,7 +53,10 @@ export default function ExportPage() {
             <select className="inp" value={deptId} onChange={e => setDeptId(e.target.value)} required>
               <option value="" disabled>请选择科室</option>
               {/* 停用科室也要能导出它以前的月报（已签好的月报以前在这里选不到） */}
-              {filterDepts.map(d => <option key={d.id} value={String(d.id)}>{deptOptLabel(d)}</option>)}
+              {filterDepts.map(d => [
+                <option key={d.id} value={String(d.id)}>{deptOptLabel(d)}</option>,
+                hasKids(d.id) && <option key={'tree' + d.id} value={'tree:' + d.id}>{deptOptLabel(d)}（含下属科室，合并成一个 Excel）</option>
+              ])}
             </select>
           </label>
           <label className="mb-5 block text-sm">

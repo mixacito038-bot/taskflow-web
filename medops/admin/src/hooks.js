@@ -27,6 +27,28 @@ export function treeOrder(list) {
   list.forEach(d => walk(d, 0))   // 兜底：理论上不会成环
   return out
 }
+/** 完成率表：按科室树排序（带 depth），每个有下属的科室在它最后一个下属后面加一行「XX 合计（含下属 N 个）」。
+    rows：[{deptId, deptName, parentId, dueDays, signedDays, checked, ng, weekSigned, weekTotal, monthSigned}] */
+export function withTreeTotals(rows) {
+  const tree = treeOrder(rows.map(r => ({ ...r, id: r.deptId, name: r.deptName })))
+  const out = []
+  const walk = node => {
+    out.push(node)
+    const kids = tree.filter(x => x.parentId && String(x.parentId) === node.id && x.id !== node.id)
+    kids.forEach(walk)
+    if (!kids.length) return
+    const sub = subtreeIds(tree, node.id).map(i => tree.find(x => x.id === i)).filter(Boolean)
+    const sum = k => sub.reduce((a, x) => a + (+x[k] || 0), 0)
+    out.push({ total: true, id: 't' + node.id, deptId: 't' + node.id, depth: node.depth,
+      deptName: `${node.deptName} 合计（含下属 ${sub.length - 1} 个）`,
+      dueDays: sum('dueDays'), signedDays: sum('signedDays'), checked: sum('checked'), ng: sum('ng'),
+      weekSigned: sum('weekSigned'), weekTotal: sum('weekTotal'),
+      monthCount: sub.filter(x => x.monthSigned).length, deptCount: sub.length })
+  }
+  tree.filter(x => !x.depth).forEach(walk)
+  return out
+}
+
 /** id 及其全部下属的 id（字符串） */
 export function subtreeIds(list, id) {
   const out = [String(id)]
@@ -53,7 +75,8 @@ export function useDepts() {
   }, [])
   const byId = id => depts.find(d => String(d.id) === String(id))
   const deptName = id => byId(id)?.name || `科室#${id}`
-  const deptLabel = id => { const d = byId(id); return d ? deptOptLabel(d) : `科室#${id}` }
+  // 表格、提示里显示的科室名：不带层级缩进（缩进只在下拉里用）
+  const deptLabel = id => { const d = byId(id); return d ? d.name + (d.status === 'off' ? '（已停用）' : '') : `科室#${id}` }
   const onDepts = depts.filter(d => d.status !== 'off')
   const filterDepts = depts   // 科室树顺序（停用的原位显示、标「已停用」：下属跟着上级，不拆散）
   const formDepts = currentId => {

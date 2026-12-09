@@ -1,7 +1,7 @@
 // 统计分析：completion（完成率）+ signatures（签字人×日/周/月签次数）；Tailwind div 条形，不用图表库
 import { useEffect, useState } from 'react'
 import { api } from '../api/client'
-import { useDepts, useServerTime, deptOptLabel, isDeptUser, showDeptFilter } from '../hooks'
+import { useDepts, useServerTime, deptOptLabel, showDeptFilter, withTreeTotals } from '../hooks'
 import { asList, nz } from '../utils'
 import { Badge, Bar, Empty, ErrorTip, Spinner } from '../components/ui'
 import { usePaged } from '../components/Pager'
@@ -17,6 +17,7 @@ function normCompletion(r) {
     weekSigned: nz(r.weekSigned, r.weeksSigned, r.week_signed, 0),
     weekTotal: nz(r.weekTotal, r.weeks, r.week_total, 0),
     monthSigned: nz(r.monthSigned, r.month_signed, false),
+    parentId: r.parentId ? String(r.parentId) : '',
     off: r.deptStatus === 'off'
   }
 }
@@ -34,7 +35,7 @@ function normSignature(r) {
 }
 
 export default function Stats() {
-  const { filterDepts, deptLabel: deptName, error: deptErr } = useDepts()
+  const { filterDepts, deptLabel: deptName, hasKids, subtree, error: deptErr } = useDepts()
   const time = useServerTime()
   const [month, setMonth] = useState('')
   const [deptId, setDeptId] = useState('')
@@ -52,9 +53,11 @@ export default function Stats() {
     setErr(null)
     setCompletion(null)
     setSignatures(null)
-    const q = deptId ? `&deptId=${deptId}` : ''
+    /* 「XX（含下属科室）」：取全部、在前端按科室树筛出这一支（含合计行） */
+    const tree = deptId.startsWith('tree:') ? subtree(deptId.slice(5)) : null
+    const q = deptId && !tree ? `&deptId=${deptId}` : ''
     api(`/stats/completion?month=${month}${q}`)
-      .then(res => { if (alive) setCompletion(asList(res).map(normCompletion)) })
+      .then(res => { if (alive) setCompletion(asList(res).map(normCompletion).filter(r => !tree || tree.includes(r.deptId))) })
       .catch(e => { if (alive) { setErr(e); setCompletion([]) } })
     api(`/stats/signatures?month=${month}`)
       .then(res => { if (alive) setSignatures(asList(res).map(normSignature)) })
@@ -62,9 +65,12 @@ export default function Stats() {
     return () => { alive = false }
   }, [month, deptId])
 
-  const shownSigs = (signatures || []).filter(s => !deptId || s.deptId === deptId)
+  const sigTree = deptId.startsWith('tree:') ? subtree(deptId.slice(5)) : null
+  const shownSigs = (signatures || []).filter(s => !deptId || (sigTree ? sigTree.includes(s.deptId) : s.deptId === deptId))
+  /* 按科室树排，有下属的科室后面加「合计」行（上级 + 全部下属） */
+  const compShown = completion ? withTreeTotals(completion) : null
   const maxTotal = Math.max(1, ...shownSigs.map(s => s.day + s.week + s.month))
-  const { items: compRows, pager: compPager } = usePaged(completion, 'stats-completion')
+  const { items: compRows, pager: compPager } = usePaged(compShown, 'stats-completion', { resetOn: [deptId, month] })
   const { items: sigRows, pager: sigPager } = usePaged(signatures ? shownSigs : null, 'stats-signers', { resetOn: [deptId, month] })
 
   return (
@@ -81,7 +87,10 @@ export default function Stats() {
           {/* 护士长只有 1 个科室时不用选；管多个科室（含下属）时照常显示 */}
           {showDeptFilter(filterDepts) && (<select className="inp !w-44" value={deptId} onChange={e => setDeptId(e.target.value)}>
               <option value="">全部科室</option>
-              {filterDepts.map(d => <option key={d.id} value={String(d.id)}>{deptOptLabel(d)}</option>)}
+              {filterDepts.map(d => [
+                <option key={d.id} value={String(d.id)}>{deptOptLabel(d)}</option>,
+                hasKids(d.id) && <option key={'tree' + d.id} value={'tree:' + d.id}>{deptOptLabel(d)}（含下属科室）</option>
+              ])}
             </select>)}
         </label>
       </div>
@@ -89,7 +98,7 @@ export default function Stats() {
 
       <div className="card mb-5 p-5">
         <h3 className="mb-4 font-medium text-slate-700">巡检完成率 <span className="text-sm font-normal text-slate-500">（应巡天数 / 已日签天数 / 台次 / 周签 / 月签）</span></h3>
-        {!completion ? <Spinner /> : completion.length === 0 ? <Empty /> : (
+        {!compShown ? <Spinner /> : compShown.length === 0 ? <Empty /> : (
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
@@ -97,20 +106,26 @@ export default function Stats() {
               </thead>
               <tbody>
                 {(compRows || []).map(r => (
-                  <tr key={r.deptId}>
-                    <td className="font-medium">{r.deptName || deptName(r.deptId)}{r.off && <span className="ml-1 text-xs text-slate-500">（已停用）</span>}</td>
+                  <tr key={r.deptId} className={r.total ? 'bg-slate-50 font-semibold' : ''}>
+                    <td className={r.total ? '' : 'font-medium'}>
+                      <span style={{ paddingLeft: `${(r.depth || 0) * 1.25}rem` }}>
+                        {r.depth && !r.total ? <span className="mr-1 text-slate-400">└</span> : null}{r.deptName || deptName(r.deptId)}
+                      </span>
+                      {r.off && <span className="ml-1 text-xs text-slate-500">（已停用）</span>}
+                    </td>
                     <td><Bar value={r.signedDays} total={r.dueDays} /></td>
                     <td className="tabular-nums">{r.checked}</td>
                     <td>{r.ng > 0 ? <span className="font-medium text-red-500 tabular-nums">{r.ng}</span> : <span className="text-slate-500">0</span>}</td>
                     <td><Bar value={r.weekSigned} total={r.weekTotal} color="bg-amber-400" /></td>
-                    <td>{r.monthSigned ? <Badge color="green">已签</Badge> : <Badge>未签</Badge>}</td>
+                    <td>{r.total ? <Badge color={r.monthCount === r.deptCount ? 'green' : undefined}>{r.monthCount}/{r.deptCount} 已签</Badge>
+                      : r.monthSigned ? <Badge color="green">已签</Badge> : <Badge>未签</Badge>}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-        {completion && completion.length > 0 && compPager}
+        {compShown && compShown.length > 0 && compPager}
       </div>
 
       <div className="card p-5">

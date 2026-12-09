@@ -1,7 +1,7 @@
 // 未签提醒总览：GET /stats/unsigned 三组列表 + 本月完成率概览 GET /stats/completion
 import { useEffect, useState } from 'react'
 import { api, getUser } from '../api/client'
-import { useDepts, useServerTime } from '../hooks'
+import { useDepts, useServerTime, withTreeTotals } from '../hooks'
 import { asList, nz } from '../utils'
 import { Bar, Empty, ErrorTip, Spinner, Badge, Modal, Field } from '../components/ui'
 import { usePaged } from '../components/Pager'
@@ -20,6 +20,7 @@ function normRow(r) {
     weekSigned: nz(r.weekSigned, r.weeksSigned, r.week_signed, 0),
     weekTotal: nz(r.weekTotal, r.weeks, r.week_total, 0),
     monthSigned: nz(r.monthSigned, r.month_signed, false),
+    parentId: r.parentId ? String(r.parentId) : '',
     off: r.deptStatus === 'off'
   }
 }
@@ -129,7 +130,8 @@ export default function Dashboard() {
   const months = unsigned?.months || []
 
   const { items: expRows, pager: expPager } = usePaged(expiry, 'dash-expiry', { defaultSize: 10 })
-  const { items: compRows, pager: compPager } = usePaged(completion, 'dash-completion', { defaultSize: 20 })
+  const compShown = completion ? withTreeTotals(completion) : null   // 按科室树排，有下属的加「合计」行
+  const { items: compRows, pager: compPager } = usePaged(compShown, 'dash-completion', { defaultSize: 20 })
   return (
     <div>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
@@ -203,7 +205,7 @@ export default function Dashboard() {
 
       <div className="card mt-5 p-5">
         <h3 className="mb-4 font-medium text-slate-700">本月完成率概览 {time?.month && <span className="text-sm font-normal text-slate-500">（{time.month}）</span>}</h3>
-        {!completion ? (err ? <Empty text="加载失败" /> : <Spinner />) : completion.length === 0 ? <Empty /> : (
+        {!compShown ? (err ? <Empty text="加载失败" /> : <Spinner />) : compShown.length === 0 ? <Empty /> : (
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
@@ -213,13 +215,19 @@ export default function Dashboard() {
               </thead>
               <tbody>
                 {(compRows || []).map(r => (
-                  <tr key={r.deptId}>
-                    <td className="font-medium">{r.deptName || deptName(r.deptId)}{r.off && <span className="ml-1 text-xs text-slate-500">（已停用）</span>}</td>
+                  <tr key={r.deptId} className={r.total ? 'bg-slate-50 font-semibold' : ''}>
+                    <td className={r.total ? '' : 'font-medium'}>
+                      <span style={{ paddingLeft: `${(r.depth || 0) * 1.25}rem` }}>
+                        {r.depth && !r.total ? <span className="mr-1 text-slate-400">└</span> : null}{r.deptName || deptName(r.deptId)}
+                      </span>
+                      {r.off && <span className="ml-1 text-xs text-slate-500">（已停用）</span>}
+                    </td>
                     <td><Bar value={r.signedDays} total={r.dueDays} /></td>
                     <td className="tabular-nums">{r.checked}</td>
                     <td>{r.ng > 0 ? <span className="font-medium text-red-500 tabular-nums">{r.ng}</span> : <span className="text-slate-500">0</span>}</td>
                     <td><Bar value={r.weekSigned} total={r.weekTotal} color="bg-amber-400" /></td>
-                    <td>{r.monthSigned ? <Badge color="green">已签</Badge> : <Badge>未签</Badge>}</td>
+                    <td>{r.total ? <Badge color={r.monthCount === r.deptCount ? 'green' : undefined}>{r.monthCount}/{r.deptCount} 已签</Badge>
+                      : r.monthSigned ? <Badge color="green">已签</Badge> : <Badge>未签</Badge>}</td>
                   </tr>
                 ))}
               </tbody>

@@ -28,7 +28,8 @@
 - 待改密（`mustChange`，管理员重置密码后）：除 `/auth/me`、`/auth/change-password`、`/auth/logout`、`/time`
   外的接口一律 403 `MUST_CHANGE_PASSWORD`。
 - 服务端只信一层反向代理（`TRUST_PROXY`，默认 1）：`req.ip` 取代理追加的那一项 X-Forwarded-For。
-- 角色：`inspector`(巡检员,可多科室) / `dept`(护士长,单科室) / `equip`(设备科,全院) / `admin`(超管)。
+- 角色：`inspector`(巡检员,可多科室，逐个分配) / `dept`(护士长,一个或多个科室，**自动包含所绑科室的全部下属科室**) / `equip`(设备科,全院) / `admin`(超管)。
+- 科室树：`depts.parent_id`（迁移 010）。任何科室可以有一个上级科室，层数不限、不能成环；上级科室本身照常巡检。下属科室是完整的巡检单位（自己的设备、巡检员、日签/周签/月签，规则不变）。护士长的范围 = 绑定科室 ∪ 其全部下属（每次请求现算，新建下属立即生效）；`/api/auth/me` 的 `deptIds` 已展开，`deptId` = 第一个绑定科室。
   `equip`、`admin` 可用管理后台；数据范围过滤在**服务端**执行。
 
 ## 1. 认证
@@ -68,7 +69,7 @@ H5 启动后所有 today()/wkOf(today())/moOf(today()) 用它（S.date/S.week/S.
 
 数据形状（与 H5 localStorage 结构一致，仅 sign.dataUrl → sign.url）：
 ```
-dept   {id,name,code,sort,status:'on'|'off',startDate}   # startDate：应巡起算日 = max(科室起算日[建科室日与最早记录取早], 巡检起算日[系统设置 inspect_start，可空])
+dept   {id,name,parentId,code,sort,status:'on'|'off',startDate}   # parentId：上级科室 id，'' = 顶层；startDate：应巡起算日 = max(科室起算日, 巡检起算日[系统设置 inspect_start，可空])；科室起算日 = 最早记录早于建科室日时取最早记录，否则取建科室后的第一个周一（当天是周一就是当天）
 device {id,deptId,catName,code,name,model,location,status:'in_use'|...,serial}   # code：必填，「/」= 没有编码（可多台），其他值全院唯一（区分大小写，库里 ux_devices_code 部分唯一索引）；serial：出厂序列号，选填，≤60 字，「/」或空 = 没有/未录（可重复），其他值全院唯一（不区分大小写，程序判重）；两者「无/-/、/／/暂无/不适用/N/A」一律归一为「/」。列表排序：有编码的在前按编码，「/」的在后按名称
         # 有效期三字段 expiryDate/expiryNote/remindDays 只由 /api/admin/devices 返回，
         # H5 侧的 GET /api/devices 不含（H5 的有效期数据走 /api/stats/expiry）
@@ -120,7 +121,7 @@ users / depts / signs/void / oplog / audit / import/legacy / ams 仍只给 equip
 | GET /api/admin/oplog/export.xlsx | 同样的筛选条件导出 Excel（最多 5000 条），导出本身也记一条日志 |
 | GET /api/admin/users/import-template | 账号导入模板 xlsx：第 1 张「账号导入」（登录账号、姓名、角色、科室、初始密码、状态），第 2 张填写说明 + 现有科室名称 |
 | POST /api/admin/users/import (multipart file) | 只新增。整张表先校验，**有任何一行不对就一个都不导入**：返回 `{created:0, errors:[{row,message}], warnings, accounts:[]}`；全部通过才在一个事务里新增，返回 `{created, errors:[], warnings, accounts:[{username,displayName,role,depts,password,generated,status}]}`（初始密码只在这里出现一次）。校验：账号规则同上，与系统已有账号、表内其他行判重（不区分大小写）；姓名必填；角色只能 巡检员/护士长/设备科（超级管理员不能导入）；科室名要和系统一致（忽略空格、全角半角括号差别），巡检员 ≥1 个、护士长恰好 1 个、设备科忽略（warning）；初始密码留空随机生成，填了至少 6 位；状态 启用/停用。导入的账号 mustChange=1。最多 500 行 |
-| GET/POST/PATCH /api/admin/depts[/:id] | 有巡检或签字记录的科室禁删（改 status:off）；有护士长账号属于它时也禁删（先处理账号）。停用科室：不能再录入巡检/日签；历史统计、导出照常；在用的过期设备照常提醒 |
+| GET/POST/PATCH /api/admin/depts[/:id] | Body 可带 `parentId`（'' = 顶层；必须是已有科室；不能是自己或自己的下属 → 400），改动记操作日志「上级科室」。有巡检或签字记录的科室禁删（改 status:off）；**有下属科室的禁删**；只绑了这一个科室的护士长账号属于它时也禁删（先处理账号）。停用科室：不能再录入巡检/日签；历史统计、导出照常；在用的过期设备照常提醒 |
 | GET /api/admin/depts/import-template (equip/admin) | 科室导入模板 xlsx：第 1 张表只有表头「科室名称 / 编码 / 排序 / 状态」，示例与说明在第 2 张表 |
 | POST /api/admin/depts/import (equip/admin) | multipart 上传 xlsx（只读第 1 张表）。按科室名称新增或更新；编码、排序、状态留空 = 已有科室不改动（编码填「无」清空）；新科室默认编码空、排序 0、启用。状态只认 启用 / 停用；排序须为整数；文件内重名、缺名称逐行报错。返回 `{created,updated,errors:[{row,message}]}`，记审计 depts_import |
 | POST /api/admin/depts/batch (equip/admin) | Body `{ids:[...],action:'status'\|'delete',status?:'on'\|'off'}`，ids ≤2000。delete 与单个删除同一规则：有巡检/签字记录、有护士长账号、本科室设备被巡检过的不删，放进 `blocked:[{id,name,reason}]`；能删的连同签字人名单、设备、账号科室关联一起删除。返回 `{updated,deleted,blocked,missing}`，单个事务；记审计 dept_batch_status / dept_batch_delete |
@@ -132,7 +133,7 @@ users / depts / signs/void / oplog / audit / import/legacy / ams 仍只给 equip
 | GET/POST/PATCH/DELETE /api/admin/members[/:id] (dept 限本科室) | 签字人名单。同科室重名 → 409；不能改科室（400）；改名后历史周签显示新名 |
 | POST /api/admin/signs/void (admin) | Body `{type:'day'|'week'|'month',deptId,key,reason}`。作废签字（记录退回未签态）。**必须自上而下**：周签在时不能作废其中的日签，月签在时不能作废其中的周签（409 LOCKED）。reason 去空白后不能为空。审计记下原签字人、时间、签名图、统计 |
 | POST /api/admin/import/legacy[?dryRun=1] (admin) | Body = H5 导出的 `{depts,devices,members,users,records,weeksigns,monthsigns}` JSON，事务导入（users 密码重置为随机+mustChange）。返回 `{imported:{各类新增条数},passwords:{账号:初始密码},errors:[{where,message}] 跳过的,warnings:[{where,message}] 导入了但要留意的,dryRun}`。每条一个保存点：缺必填项（科室名/签字人姓名/账号名；设备编码和名称都没有）或单条出错只跳过该条，不整单失败。设备没写编码按「/」导入（汇总一条 warning），「/」设备与 Excel 导入同样按序列号、再按（科室, 品类, 名称, 型号, 位置）对应已有设备，重复导入不重复新增；序列号被别的设备占用 → 该项不导入 + warning。不导入：今天以后的记录、周日在今天之后的周签、最后一周周日在今天之后的月签（会锁住本周/本月）。已结束周期里不符合签字规则的周签/月签照原样导入并逐条 warning。设备状态按同义词换算（active→in_use、inactive/停用→retired、报废→scrapped，表同迁移 005），认不出的新设备按 in_use + warning、已有设备保持原状态；空品类记「未分类」；已有设备只更新 JSON 里给了值的字段。巡检人/日签人关联账号（旧 id 映射，或显示名全库唯一匹配），周签人关联本科室签字人名单，月签人按显示名关联设备科/管理员账号；周签/月签没带 stat 时按库里记录现算。dryRun=1 完整执行后整体回滚，不写数据和签名图文件、不生成密码、不记审计 |
-| POST /api/admin/devices/batch (equip/admin；dept 限本科室) | Body `{ids:[...],action:'status'\|'delete',status?}`，ids ≤2000。status：全部改为该状态（只认四个值）；delete：没有巡检记录的删除，有记录的不删、放进 `blocked:[{id,code,name,days,last}]`。返回 `{updated,deleted,blocked,missing}`，单个事务；记审计 device_batch_status / device_batch_delete |
+| POST /api/admin/devices/batch (equip/admin；dept 限本科室) | Body `{ids:[...],action:'status'\|'delete'\|'transfer',status?,deptId?}`，ids ≤2000。transfer：批量调拨到 deptId（目标也须在操作人范围内，否则 403），每台记一条 device_transfer 日志，返回 `updated`。status：全部改为该状态（只认四个值）；delete：没有巡检记录的删除，有记录的不删、放进 `blocked:[{id,code,name,days,last}]`。返回 `{updated,deleted,blocked,missing}`，单个事务；记审计 device_batch_status / device_batch_delete |
 | GET /api/admin/audit?from=&to= | 审计日志 |
 
 ## 4. 统计与导出（equip/admin；dept 只限本科室：stats 与 export 都可用，指定别的科室 → 403）
@@ -140,12 +141,13 @@ users / depts / signs/void / oplog / audit / import/legacy / ams 仍只给 equip
 | 端点 | 说明 |
 |---|---|
 | GET /api/stats/unsigned | → `{days:[{deptId,date}...最近7天未日签，不早于科室起算日，无在用设备的科室不算], weeks:[{deptId,week}上周及更早未周签，最多 12 周], months:[{deptId,month}最后一周已结束、覆盖范围内有记录、未月签的月，最多 12 个月]}`。只含启用中的科室 |
-| GET /api/stats/completion?month=&deptId= | 按科室：应巡天数（从科室起算日算）/已日签天数/巡检台次/异常台次/周签进度（分母=requiredWeeks：起算日及以后的周）/月签状态/deptStatus。全院范围含「该月有记录」的停用科室 |
+| GET /api/stats/completion?month=&deptId= | 按科室（每行带 parentId，后台按科室树排序并给有下属的科室加「合计」行）：应巡天数（从科室起算日算）/已日签天数/巡检台次/异常台次/周签进度（分母=requiredWeeks：起算日及以后的周）/月签状态/deptStatus。全院范围含「该月有记录」的停用科室 |
 | GET /api/stats/ng?from=&to=&deptId=&sign= | 异常明细：[{date,deptId,deptName,deviceCode,deviceName,catName,deviceStatus,note,inspectorName,signed,signVoided}]。列出巡检员记下的全部 ng 结果（作废日签不删结果）；signed=当天是否已日签，signVoided=未签且这天的日签被作废过（据审计 sign_void）；deviceStatus=设备现在的状态。sign 可选 signed/unsigned 只看已日签/未日签，其它值 400；日期须为 YYYY-MM-DD |
 | GET /api/stats/signatures?month= | 各科室签字人 × 日/周/月签次数 |
 | GET /api/stats/expiry?all=&deptId= | 有效期清单：`[{deviceId,deptId,deptName,code,name,catName,location,expiryDate,expiryNote,level,days,remindDays}]`。level ∈ expired/soon/ok；默认只回 expired+soon，`all=1` 回全部已设有效期的。按紧急度→剩余天数→科室→编码排序。全角色可访问（巡检员也要看到本科室），范围由 visibleDeptIds 收窄 |
 | GET /api/stats/expiry/summary | → `{expired,soon,total}`，首页角标用 |
 | GET /api/stats/month-states?months=YYYY-MM,… | 各科室月度状态一次取齐（≤12 个月，全角色，范围由 visibleDeptIds 收窄；全院范围只含启用中的科室）。每项 `{deptId,month,weeks（=requiredWeeks，月签要求的周）,allWeeks（该月全部周）,start（科室 startDate）,span（=weeks[0]～该月最后一周周日；台次/异常/日签/应巡天数都只算这个范围，起算日以前当作未启用）,signedWeeks,miss,missDue,openWeeks,checked,ng,dsign,dueDays,span:{from,to},ms,started,ended,ready,locked}`，口径与 H5 `monthState` 逐项一致（台次按月签覆盖范围 monthSpan；`ended`=覆盖范围最后一天已过；`ms`=月签 JSON 或 null）。手机端设备科首页 / 提醒用，替代逐科室查询 |
+| GET /api/export/monthly-tree.xlsx?deptId=&month= | 合并月报：deptId 及其全部下属（护士长只含自己范围）一个 Excel：第 1 张「汇总」（各科室 + 合计的应巡天数、已日签、台次、异常、周签、月签，下属缩进），后面每个科室各自的「科室名·巡检记录 / 异常清单 / 签字」。根科室不在范围 → 403 |
 | GET /api/export/monthly.xlsx?deptId=&month= | exceljs 生成：设备×日期矩阵(✓/✗/空) + 异常清单 + 三级签名图(嵌图)。矩阵设备行 = 该月在本科室实际巡检过的设备（调走的注明现属科室）∪ 本科室当前在用、该月前已建档、且该月没在别的科室被巡检的设备。文件名 `巡检月报_科室_月份.xlsx`（filename*） |
 | GET /api/export/ng.xlsx?from=&to=&deptId=&sign= | 异常清单表，deptId、sign 可选（同 /api/stats/ng）；末两列「当日签字」「设备现状」 |
 
