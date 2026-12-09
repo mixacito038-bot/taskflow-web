@@ -110,7 +110,7 @@ function completion(deptIds, month, deptId) {
       db.prepare('SELECT 1 FROM week_signs WHERE dept_id = ? AND week_start = ?').get(d.id, w)).length;
     const monthSigned = !!db.prepare('SELECT 1 FROM month_signs WHERE dept_id = ? AND month = ?').get(d.id, month);
     return {
-      deptId: String(d.id), deptName: d.name, deptStatus: d.status,
+      deptId: String(d.id), deptName: d.name, deptStatus: d.status, parentId: d.parent_id != null ? String(d.parent_id) : "",
       dueDays, signedDays, checked, ng,
       weekSigned, weekTotal: wks.length, monthSigned
     };

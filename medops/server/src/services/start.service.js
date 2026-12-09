@@ -45,7 +45,13 @@ function checkInspectStart(v) {
 function ownStart(d) {
   const first = getDb().prepare('SELECT MIN(date) AS d FROM records WHERE dept_id = ?').get(d.id).d;
   const created = P.shDateOf(d.created_at);
-  return first && first < created ? first : created;
+  if (first && first < created) return first;   // 导入过更早的历史记录：从最早一条算（同以前）
+  /* 新建的科室从「建好后的第一个周一」起算（当天就是周一的就是当天）。
+     周中建的科室（比如周三把麻醉科拆出一个门诊），那一周周一、周二根本没巡检，
+     按建科室当天算的话这一周要求 7 天日签齐，永远周签不了，连带整个月的月签也卡死。
+     建好当周照样可以录巡检、日签，只是不要求、不提醒。 */
+  const mon = P.wkOf(created);
+  return mon === created ? created : P.addDay(mon, 7);
 }
 /* 这个科室实际的起算日 = 科室起算日、巡检起算日取晚的 */
 function deptStart(d, g = inspectStart()) {

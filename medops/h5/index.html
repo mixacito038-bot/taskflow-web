@@ -450,6 +450,24 @@ const prevMonth=m=>{let y=+m.slice(0,4),mm=+m.slice(5,7)-1;if(mm<1){mm=12;y--}re
 const signMonthOf=d=>moOf(wkOf(d));
 /* 月签覆盖范围：第一周周一 ～ 最后一周周日（首尾可能跨到上月末、下月初） */
 const monthSpan=m=>{const w=wksOfMonth(m);return {from:w[0],to:addDay(w[w.length-1],6)}};
+/* 科室树排序：下属紧跟上级（同级保持服务端顺序），带 depth；上级不在列表里的当顶层 */
+function treeSort(list){
+  const ids=new Set(list.map(d=>d.id)),kids=new Map(),roots=[];
+  list.forEach(d=>{const p=d.parentId&&d.parentId!==d.id&&ids.has(d.parentId)?d.parentId:'';
+    if(p){if(!kids.has(p))kids.set(p,[]);kids.get(p).push(d)}else roots.push(d)});
+  const out=[],seen=new Set();
+  const walk=(d,depth)=>{if(seen.has(d.id))return;seen.add(d.id);out.push(Object.assign({},d,{depth}));(kids.get(d.id)||[]).forEach(c=>walk(c,depth+1))};
+  roots.forEach(r=>walk(r,0));list.forEach(d=>walk(d,0));
+  return out;
+}
+/* 护士长当前在看的科室：管多个科室（含下属）时首页可以切换，记住上次选的 */
+function myDept(){
+  const ids=(S.me&&S.me.deptIds)||[];
+  if(S.deptId&&ids.includes(String(S.deptId))) return String(S.deptId);
+  let saved='';try{saved=localStorage.getItem('insp:nurseDept')||''}catch(e){}
+  return ids.includes(saved)?saved:(S.me&&S.me.deptId)||ids[0]||null;
+}
+window.switchDept=id=>{S.deptId=String(id);try{localStorage.setItem('insp:nurseDept',String(id))}catch(e){};render()};
 /* 月签要求的周：归属该月、且在科室起算日（含后台设的巡检起算日）所在周及以后的周。
    起算日以前的周不要求；整个月都在起算日以前的（补签以前的月份）仍要全部周。与服务端 period.requiredWeeks 同一规则 */
 const requiredWeeks=(m,start)=>{
@@ -687,7 +705,7 @@ const API={
   async expiry(){try{return await req('/stats/expiry')}catch(e){const r=[];r.error=true;return r}},
 
   /* ---------- 数据范围（服务端已按角色过滤，off 科室前端忽略） ---------- */
-  async depts(){return (await req('/depts')).filter(d=>d.status!=='off')},
+  async depts(){return treeSort((await req('/depts')).filter(d=>d.status!=='off'))},
   /* 不吞错：以前失败时返回 null，页面接着读 d.name 抛 TypeError，界面卡住、没有任何提示 */
   async dept(id){return req('/depts/'+encodeURIComponent(id))},
   async members(deptId){return (await req('/members?deptId='+encodeURIComponent(deptId))).filter(m=>m.status!=='off')},
@@ -847,21 +865,24 @@ async function pending(me){
       why:'点一下直接去补录、补签。没日签的日子会让那一周无法周签'};
   }
   if(me.role==='dept'){
-    /* 已结束、还没周签的周（最多往前 6 周，不早于科室起算日）。
+    /* 已结束、还没周签的周（最多往前 6 周，不早于科室起算日）。管多个科室（含下属）时每个科室都查，提醒里带科室名。
        旧版跳过「没有巡检数据」的周：可那一周照样挡着月签，设备科卡住了护士长却看不到提醒 */
-    const dp=await API.dept(me.deptId);
-    const hasDev=(await API.devCount(me.deptId))>0;
-    const weeks=[];
-    for(let i=1;i<=6;i++){
-      const w=addDay(wkOf(t),-7*i);
-      if(dp.startDate&&addDay(w,6)<dp.startDate) break;
-      weeks.push(w);
-    }
-    const out=[];
-    for(const st of await weekStates(me.deptId,weeks)){
-      if(st.locked||(!hasDev&&!st.checked)) continue;
-      out.push({type:'week',week:st.week,deptId:me.deptId,
-        label:`${wkLab(st.week)} 这一周`, ready:st.ready, miss:st.missDue.length});
+    const depts=await API.depts(me);
+    const multi=depts.length>1,out=[];
+    await Promise.all(depts.map(dp=>API.devCount(dp.id)));
+    for(const dp of depts){
+      const hasDev=(await API.devCount(dp.id))>0;
+      const weeks=[];
+      for(let i=1;i<=6;i++){
+        const w=addDay(wkOf(t),-7*i);
+        if(dp.startDate&&addDay(w,6)<dp.startDate) break;
+        weeks.push(w);
+      }
+      for(const st of await weekStates(dp.id,weeks)){
+        if(st.locked||(!hasDev&&!st.checked)) continue;
+        out.push({type:'week',week:st.week,deptId:dp.id,deptName:dp.name,
+          label:`${wkLab(st.week)} 这一周${multi?' · '+dp.name:''}`, ready:st.ready, miss:st.missDue.length});
+      }
     }
     return {items:out,total:out.length,
       title:out.length?`有 ${out.length} 周未签字`:'',
@@ -1133,7 +1154,7 @@ window.doLogin=async()=>{
 async function afterLogin(){
   LOGIN.mode='list';LOGIN.show=false;LOGIN.kick='';stopTick();
   await syncTime();
-  S.tab='home';S.view='home';S.deptId=S.me.deptId||null;
+  S.tab='home';S.view='home';S.deptId=null;S.deptId=S.me.role==='dept'?myDept():null;
   S.date=today();S.week=SRV.week||wkOf(today());S.month=SRV.month||moOf(today());
   if(S.me.mustChange){S.view='pwd';S.tab='me';render();return toast('密码已被重置，请先设置新密码',2800)}
   render();toast('欢迎，'+S.me.displayName);
@@ -1261,8 +1282,13 @@ async function viewDeptHome(){
   const weeks=[];let w=cur;
   for(let i=0;i<8;i++){weeks.push(w);w=addDay(w,-7)}
   const moSp=monthSpan(signMonthOf(today()));
-  const [p,d,wst,moRecs,expList]=await Promise.all([pending(S.me),API.dept(S.me.deptId),weekStates(S.me.deptId,weeks),
-    API.recordsRange(moSp.from,moSp.to,S.me.deptId),API.expiry()]);
+  const did=myDept();S.deptId=did;
+  const [p,d,wst,moRecs,expList,myDs]=await Promise.all([pending(S.me),API.dept(did),weekStates(did,weeks),
+    API.recordsRange(moSp.from,moSp.to,did),API.expiry(),S.me.deptIds.length>1?API.depts(S.me):Promise.resolve([])]);
+  /* 管多个科室（含下属）：顶部切换，每个科室旁标出该签的周数 */
+  const pendBy={};(p.items||[]).forEach(it=>{if(it.ready)pendBy[it.deptId]=(pendBy[it.deptId]||0)+1});
+  const switcher=myDs.length>1?`<div class="chips" style="margin-bottom:14px">${myDs.map(x=>
+    `<button class="chip ${x.id===did?'on':''}" onclick="switchDept('${x.id}')">${x.depth?'└ ':''}${H(x.name)}${pendBy[x.id]?` <b style="color:${x.id===did?'#fff':'var(--brand)'}">·${pendBy[x.id]}</b>`:''}</button>`).join('')}</div>`:'';
 
   /* 先算各周状态，供主卡与列表共用。科室起算日之后的周即使一条记录都没有也要列出来
      （它照样挡着月签）；起算日之前的、且没有数据的不列 */
@@ -1325,6 +1351,7 @@ async function viewDeptHome(){
   }).join('');
 
   return header('周确认',d.name,null,null,{icon:'cal'})+`<main class="pad-tab">
+    ${switcher}
     ${alertBar(p,true)}
     ${expiryCard(expList)}
     ${hero}
@@ -1354,7 +1381,7 @@ async function viewEquipHome(){
       :st.ready?`<span class="pill p-br">可签字</span>`
       :`<span class="pill p-go">${st.signedWeeks}/${st.weeks.length} 周已签</span>`;
     cards.push(`<button class="card" style="display:block;width:100%;text-align:left" onclick="openMonth('${d.id}')">
-      <div class="row"><div class="grow"><div class="tt">${H(d.name)}</div>
+      <div class="row"><div class="grow"><div class="tt">${d.depth?`<span style="color:var(--faint)">└ </span>`:""}${H(d.name)}</div>
         <div class="st">巡检 ${st.checked} 台次 · 日签 ${st.dsign} 天${st.ng?` · <span style="color:var(--bad)">异常 ${st.ng}</span>`:''}</div></div>
       ${badge}${svg('chev','chev')}</div></button>`);
   }
@@ -2002,7 +2029,7 @@ async function mySigns(){
         stat:`巡检 ${Object.keys(r.checks||{}).length} 台`,
         ng:Object.values(r.checks||{}).filter(x=>x==='ng').length})});
   }else if(me.role==='dept'){
-    (await API.weekSigns(me.deptId)).forEach(w=>
+    (await API.weekSigns()).filter(w=>scope.includes(w.deptId)).forEach(w=>
       out.push({kind:'周签',lab:wkLab(w.week),dept:dn(w.deptId),sign:w.sign,at:w.at,
         stat:`巡检 ${w.stat?w.stat.checked:'—'} 台次`,ng:w.stat?w.stat.ng:0}));
   }else{
@@ -2051,13 +2078,13 @@ async function viewMe(){
   const rn={inspector:'巡检员 · 日签',dept:'科室确认人 · 周签',equip:'设备科 · 月签',admin:'超级管理员 · 月签'}[S.me.role];
   const myDepts=await API.depts(S.me);
   const scope=S.me.role==='equip'||S.me.role==='admin'?'全院所有科室'
-    :S.me.role==='dept'?'仅本科室'
+    :S.me.role==='dept'?(myDepts.length>1?`${myDepts.length} 个科室：${myDepts.map(x=>x.name).join('、')}`:'仅本科室')
     :`${myDepts.length} 个科室（后台配置）`;
   const remind={inspector:'提醒还没日签的日子（所在周还没周签的都算）',
     dept:'提醒已经过完、还没周签的周',
     equip:'提醒上一个月（最后一周过完后）还没月签的科室',
     admin:'提醒上一个月（最后一周过完后）还没月签的科室'}[S.me.role];
-  const d=S.me.deptId?await API.dept(S.me.deptId):null;
+  const d=S.me.deptId&&!(S.me.role==='dept'&&myDepts.length>1)?await API.dept(S.me.deptId):null;
   return header('我的',null,null,null,{icon:'user'})+`<main class="pad-tab">
     <div class="card" style="text-align:center;padding:26px 16px">
       <div class="logo" style="margin:0 auto 14px">${svg('user')}</div>
@@ -2168,7 +2195,7 @@ document.addEventListener('click',e=>{
   const fn=DELEGATE[el.dataset.act];
   if(fn){e.preventDefault();fn(el.dataset.arg||'');}
 });
-window.openWeek=w=>{S.week=w;S.deptId=S.me.deptId;S.view='week';render()};
+window.openWeek=w=>{S.week=w;S.deptId=myDept();S.view='week';render()};
 window.openMonth=id=>{S.deptId=id;S.view='month';render()};
 
 /* 上一次成功显示的页面：进新页面加载失败时退回去，而不是停在原页面、状态却已经切走 */
@@ -2284,7 +2311,7 @@ window.boot=async()=>{
   if(S.me){
     await syncTime();
     S.date=today();S.week=SRV.week||wkOf(today());S.month=SRV.month||moOf(today());
-    if(S.me.role==='dept')S.deptId=S.me.deptId;
+    if(S.me.role==='dept'){S.deptId=null;S.deptId=myDept()}
   }
   render();
 };

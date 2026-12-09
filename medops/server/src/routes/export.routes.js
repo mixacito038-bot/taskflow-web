@@ -31,6 +31,18 @@ module.exports = async function exportRoutes(app, opts) {
     return reply.send(buf);
   });
 
+  /* 合并月报：某科室 + 全部下属科室（科室树）一个 Excel；护士长只含自己范围内的 */
+  app.get('/api/export/monthly-tree.xlsx', { preHandler: guard, config: rl }, async (req, reply) => {
+    const { deptId, month } = req.query;
+    if (!deptId || !month) throw E.badInput('deptId 与 month 必填');
+    app.assertDeptScope(req.user, +deptId);
+    const out = await exportSvc.monthlyTreeXlsx(+deptId, month, app.visibleDeptIds(req.user));
+    oplog.write({ req, action: 'export_monthly', target: `${out.root.name}（含下属 ${out.count} 个科室）· ${month} 合并月报`,
+      summary: '导出合并月报（Excel，含下属科室）', detail: `deptId=${+deptId} month=${month} tree=1 n=${out.count}` });
+    reply.header('Content-Disposition', disposition(`monthly-tree-${+deptId}-${month}.xlsx`, `巡检月报_${out.root.name}（含下属科室）_${month}.xlsx`)).type(XLSX_MIME);
+    return reply.send(out.buf);
+  });
+
   app.get('/api/export/ng.xlsx', { preHandler: guard, config: rl }, async (req, reply) => {
     const { from, to } = req.query;
     for (const v of [from, to]) if (v && !/^\d{4}-\d{2}-\d{2}$/.test(String(v))) throw E.badInput('日期格式应为 YYYY-MM-DD');

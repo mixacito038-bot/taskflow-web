@@ -5,8 +5,9 @@ import { asList, nz } from '../utils'
 import { Badge, Empty, ErrorTip, Field, Modal, Spinner } from '../components/ui'
 import { usePaged } from '../components/Pager'
 import XlsxImportModal from '../components/XlsxImportModal'
+import { treeOrder, subtreeIds, deptOptLabel } from '../hooks'
 
-function DeptModal({ open, onClose, editing, onSaved }) {
+function DeptModal({ open, onClose, editing, all, onSaved }) {
   const isNew = !editing?.id
   const [form, setForm] = useState({})
   const [err, setErr] = useState(null)
@@ -16,7 +17,7 @@ function DeptModal({ open, onClose, editing, onSaved }) {
   useEffect(() => {
     if (open) {
       setErr(null)
-      setForm(isNew ? { name: '', code: '', sort: 0, status: 'on' } : { ...editing })
+      setForm(isNew ? { name: '', parentId: editing?.parentId || '', code: '', sort: 0, status: 'on' } : { ...editing, parentId: editing.parentId || '' })
     }
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -24,7 +25,7 @@ function DeptModal({ open, onClose, editing, onSaved }) {
     e.preventDefault()
     setErr(null)
     setBusy(true)
-    const body = { name: form.name.trim(), code: (form.code || '').trim(), sort: Number(form.sort) || 0, status: form.status }
+    const body = { name: form.name.trim(), parentId: form.parentId || '', code: (form.code || '').trim(), sort: Number(form.sort) || 0, status: form.status }
     try {
       if (isNew) await api('/admin/depts', { method: 'POST', body })
       else await api(`/admin/depts/${editing.id}`, { method: 'PATCH', body })
@@ -39,6 +40,14 @@ function DeptModal({ open, onClose, editing, onSaved }) {
         <ErrorTip error={err} className="mb-3" />
         <Field label="科室名称" required>
           <input className="inp" value={form.name || ''} onChange={e => set('name', e.target.value)} required />
+        </Field>
+        <Field label="上级科室" hint="一个科室分几处巡检时（如麻醉科的门诊、急救），把它们建成下属科室：各自日签互不影响，统计、月报可以合计到上级；绑了上级科室的护士长自动管全部下属">
+          <select className="inp" value={form.parentId || ''} onChange={e => set('parentId', e.target.value)}>
+            <option value="">（无，顶层科室）</option>
+            {/* 不能选自己和自己的下属（会成环） */}
+            {(all || []).filter(d => isNew || !subtreeIds(all, editing.id).includes(String(d.id))).map(d =>
+              <option key={d.id} value={String(d.id)}>{deptOptLabel(d)}</option>)}
+          </select>
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="编码">
@@ -138,8 +147,9 @@ export default function Depts() {
     }
   }
 
-  const shown = [...(list || [])]
-    .sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name))
+  /* 按科室树排：下属紧跟在上级后面、缩进显示 */
+  const tree = treeOrder([...(list || [])].sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name)))
+  const shown = tree
     .filter(d => (!filterStatus || d.status === filterStatus) &&
       (!kw || [d.name, d.code].join(' ').toLowerCase().includes(kw.toLowerCase())))
 
@@ -244,10 +254,14 @@ export default function Depts() {
                 <tr key={d.id} className={sel.has(d.id) ? 'bg-primary-light/60' : ''}>
                   <td><input type="checkbox" aria-label={`选择 ${d.name}`} checked={sel.has(d.id)} onChange={() => toggle(d.id)} /></td>
                   <td className="text-slate-500 tabular-nums">{d.sort}</td>
-                  <td className="font-medium">{d.name}</td>
+                  <td className="font-medium">
+                    <span style={{ paddingLeft: `${(d.depth || 0) * 1.25}rem` }}>{d.depth ? <span className="mr-1 text-slate-400">└</span> : null}{d.name}</span>
+                    {tree.some(x => x.parentId === d.id) && <span className="ml-2 text-xs font-normal text-slate-500">下属 {tree.filter(x => x.parentId === d.id).length} 个</span>}
+                  </td>
                   <td className="font-mono text-slate-500">{d.code || '—'}</td>
                   <td>{d.status === 'on' ? <Badge color="green">启用</Badge> : <Badge color="red">已停用</Badge>}</td>
                   <td className="whitespace-nowrap text-right">
+                    <button className="btn-ghost !px-2.5 !py-1 text-xs mr-1.5" onClick={() => setModal({ parentId: d.id })} title="在这个科室下面建一个下属科室">+ 下属</button>
                     <button className="btn-ghost !px-2.5 !py-1 text-xs mr-1.5" onClick={() => setModal(d)}>编辑</button>
                     <button className="btn-danger !px-2.5 !py-1 text-xs" onClick={() => remove(d)}>删除</button>
                   </td>
@@ -259,7 +273,7 @@ export default function Depts() {
         {list && shown.length > 0 && <div className="border-t border-slate-100">{pager}</div>}
       </div>
 
-      <DeptModal open={modal !== null} editing={modal} onClose={() => setModal(null)} onSaved={load} />
+      <DeptModal open={modal !== null} editing={modal} all={tree} onClose={() => setModal(null)} onSaved={load} />
       <XlsxImportModal open={importOpen} onClose={() => setImportOpen(false)} onDone={load}
         title="批量导入科室（xlsx）" uploadPath="/admin/depts/import"
         template={{ path: '/admin/depts/import-template', name: '科室导入模板.xlsx' }}

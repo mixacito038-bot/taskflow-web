@@ -34,10 +34,9 @@ function normUser(u) {
   }
 }
 
-function DeptMultiSelect({ value, onChange, depts, single }) {
+function DeptMultiSelect({ value, onChange, depts }) {
   function toggle(id) {
     id = String(id)
-    if (single) return onChange([id])
     onChange(value.includes(id) ? value.filter(x => x !== id) : [...value, id])
   }
   return (
@@ -56,7 +55,7 @@ function DeptMultiSelect({ value, onChange, depts, single }) {
   )
 }
 
-function UserModal({ open, onClose, editing, depts, allDepts, users, onSaved }) {
+function UserModal({ open, onClose, editing, depts, allDepts, users, onSaved, subtree, deptLabel }) {
   const isNew = !editing?.id
   const me = getUser()
   const isSelf = !isNew && String(editing?.id) === String(me?.id)
@@ -66,9 +65,7 @@ function UserModal({ open, onClose, editing, depts, allDepts, users, onSaved }) 
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
-  /* 换成护士长时，原来多选的科室不能原样带过去（护士长只能管 1 个科室，以前会存成挂多个科室的护士长）：
-     只选了 1 个就保留，否则清空让人重新选 */
-  const setRole = role => setForm(f => ({ ...f, role, deptIds: role === 'dept' && (f.deptIds || []).length > 1 ? [] : (f.deptIds || []) }))
+  const setRole = role => setForm(f => ({ ...f, role }))
   // 已分配的停用科室也要显示出来（标「已停用」），否则编辑时看不到、保存又会被悄悄带上
   const choices = [...depts, ...allDepts.filter(d => d.status === 'off' && (form.deptIds || []).includes(String(d.id)))]
 
@@ -87,7 +84,6 @@ function UserModal({ open, onClose, editing, depts, allDepts, users, onSaved }) 
     e.preventDefault()
     setErr(null)
     if (needDept && !(form.deptIds || []).length) return setErr({ message: '该角色需要至少选择一个科室' })
-    if (form.role === 'dept' && form.deptIds.length !== 1) return setErr({ message: '护士长只能属于 1 个科室' })
     if (!(form.displayName || '').trim()) return setErr({ message: '姓名不能为空' })
     const why = usernameProblem(form.username, users, isNew ? '' : editing.id)
     if (why) return setErr({ message: why })
@@ -138,14 +134,21 @@ function UserModal({ open, onClose, editing, depts, allDepts, users, onSaved }) 
         <Field label="姓名" required>
           <input className="inp" value={form.displayName || ''} onChange={e => set('displayName', e.target.value)} required />
         </Field>
-        <Field label="角色" required hint={isSelf ? '不能修改自己正在使用的账号的角色' : '巡检员可多科室（只用手机）；护士长单科室，可登录电脑后台、只看只管本科室；设备科/超管为全院'}>
+        <Field label="角色" required hint={isSelf ? '不能修改自己正在使用的账号的角色' : '巡检员可多科室（只用手机）；护士长可管一个或多个科室（含下属），可登录电脑后台、只看只管这些科室；设备科/超管为全院'}>
           <select className="inp" value={form.role || 'inspector'} onChange={e => setRole(e.target.value)} disabled={isSelf}>
             {(form.role && !roles.includes(form.role) ? [...roles, form.role] : roles).map(r => <option key={r} value={r}>{ROLE_TEXT[r]}</option>)}
           </select>
         </Field>
         {needDept && (
-          <Field label={form.role === 'dept' ? '所属科室（单选）' : '负责科室（多选）'} required>
-            <DeptMultiSelect value={form.deptIds || []} onChange={v => set('deptIds', v)} depts={choices} single={form.role === 'dept'} />
+          <Field label={form.role === 'dept' ? '管理的科室（可多选）' : '负责科室（多选）'} required
+            hint={form.role === 'dept'
+              ? '选了上级科室就自动包含它的全部下属科室（以后新建的下属也自动包含），不用一个个勾'
+              : '巡检员不会自动包含下属科室：一个位置一个账号，要巡检哪个科室就勾哪个'}>
+            <DeptMultiSelect value={form.deptIds || []} onChange={v => set('deptIds', v)} depts={choices} />
+            {form.role === 'dept' && (() => {
+              const extra = [...new Set((form.deptIds || []).flatMap(id => subtree(id).slice(1)))].filter(id => !(form.deptIds || []).includes(id))
+              return extra.length ? <div className="mt-1 text-xs text-slate-600">自动包含下属：{extra.map(deptLabel).join('、')}</div> : null
+            })()}
           </Field>
         )}
         {!isNew && !isSelf && (
@@ -166,7 +169,7 @@ function UserModal({ open, onClose, editing, depts, allDepts, users, onSaved }) 
 }
 
 export default function Users() {
-  const { onDepts, depts, deptLabel, error: deptErr } = useDepts()
+  const { onDepts, depts, deptLabel, hasKids, subtree, error: deptErr } = useDepts()
   const me = getUser()
   const iAmAdmin = me?.role === 'admin'
   const [list, setList] = useState(null)
@@ -260,7 +263,8 @@ export default function Users() {
                   <td className="max-w-[260px]">
                     {u.role === 'equip' || u.role === 'admin'
                       ? <span className="text-slate-500">全院</span>
-                      : (u.deptIds.length ? u.deptIds.map(deptLabel).join('、') : <span className="text-red-500">未分配科室</span>)}
+                      : (u.deptIds.length ? <>{u.deptIds.map(deptLabel).join('、')}{u.role === 'dept' && u.deptIds.some(hasKids) && <span className="text-xs text-slate-500">（含下属）</span>}</>
+                        : <span className="text-red-500">未分配科室</span>)}
                   </td>
                   <td>{u.status === 'on' ? <Badge color="green">启用</Badge> : <Badge color="red">已停用</Badge>}</td>
                   <td className="whitespace-nowrap text-right">
@@ -287,7 +291,7 @@ export default function Users() {
         {list && shown.length > 0 && <div className="border-t border-slate-100">{pager}</div>}
       </div>
 
-      <UserModal open={modal !== null} editing={modal} depts={onDepts} allDepts={depts} users={list || []} onClose={() => setModal(null)} onSaved={load} />
+      <UserModal open={modal !== null} editing={modal} depts={onDepts} allDepts={depts} users={list || []} subtree={subtree} deptLabel={deptLabel} onClose={() => setModal(null)} onSaved={load} />
 
       <DeleteModal user={delTarget} deptLabel={deptLabel} onClose={() => setDelTarget(null)} onDone={load} />
 

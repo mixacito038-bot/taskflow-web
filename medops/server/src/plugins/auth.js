@@ -15,14 +15,18 @@ module.exports = fp(async function authPlugin(app, opts) {
   await app.register(require('@fastify/jwt'), { secret: cfg.jwtSecret, sign: { expiresIn: cfg.accessTtl } });
   await app.register(require('@fastify/cookie'));
   const authSvc = require('../services/auth.service');
+  const deptTree = require('../services/dept-tree.service');
 
   function loadUser(id) {
     const db = getDb();
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     if (!u) return null;
-    const deptIds = db.prepare('SELECT dept_id FROM user_depts WHERE user_id = ? ORDER BY dept_id').all(u.id).map(r => r.dept_id);
+    const own = db.prepare('SELECT dept_id FROM user_depts WHERE user_id = ? ORDER BY dept_id').all(u.id).map(r => r.dept_id);
+    /* 护士长：绑了某科室 = 也管它的全部下属科室（每次请求现算，新建下属科室后立刻生效，不用重新登录）。
+       巡检员不继承：一个位置一个账号，逐个分配 */
+    const deptIds = u.role === 'dept' ? deptTree.expand(own, db) : own;
     return { id: u.id, username: u.username, displayName: u.display_name, role: u.role,
-      status: u.status, mustChange: !!u.must_change, deptIds };
+      status: u.status, mustChange: !!u.must_change, deptIds, ownDeptIds: own };
   }
   app.decorate('loadUser', loadUser);
 

@@ -1,7 +1,7 @@
 // 设备台账：增删改 + xlsx 导入（上传→逐行结果）+ 模板下载
 import { useEffect, useState } from 'react'
 import { api, download } from '../api/client'
-import { useDepts, useServerTime, deptOptLabel, isDeptUser } from '../hooks'
+import { useDepts, useServerTime, deptOptLabel, isDeptUser, showDeptFilter } from '../hooks'
 import { asList, nz, DEVICE_STATUS, devStatusText, isDevStatus } from '../utils'
 import { Badge, Empty, ErrorTip, Field, Modal, Spinner } from '../components/ui'
 import { usePaged } from '../components/Pager'
@@ -346,8 +346,8 @@ export default function Devices() {
       </div>
 
       <div className="mb-4 flex flex-wrap gap-2">
-        {/* 护士长只有本科室，不用选 */}
-        {!isDeptUser() && (<select className="inp !w-48" value={filterDept} onChange={e => setFilterDept(e.target.value)}>
+        {/* 护士长只有 1 个科室时不用选；管多个科室（含下属）时照常显示 */}
+        {showDeptFilter(filterDepts) && (<select className="inp !w-48" value={filterDept} onChange={e => setFilterDept(e.target.value)}>
             <option value="">全部科室</option>
             {filterDepts.map(d => <option key={d.id} value={String(d.id)}>{deptOptLabel(d)}</option>)}
           </select>)}

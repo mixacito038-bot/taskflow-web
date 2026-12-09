@@ -502,7 +502,7 @@ function importLegacy(data, { dryRun = false } = {}) {
       if (!role) { role = 'inspector'; warn(where, `角色「${rawRole || '空'}」认不出，已按「巡检员」导入，请到账号管理核对`); }
       const olds = Array.isArray(u.deptIds) ? u.deptIds : (u.deptId != null ? [u.deptId] : []);
       const nds = [...new Set(olds.map(od => deptMap.get(idOf(od))).filter(Boolean))];
-      if (role === 'dept' && nds.length !== 1) { skip(where, '护士长账号必须恰好属于 1 个科室，已跳过'); return; }
+      if (role === 'dept' && !nds.length) { skip(where, '护士长账号没有科室，已跳过'); return; }
       if (role === 'inspector' && !nds.length) warn(where, '巡检员没有分配科室，登录后看不到任何科室，请到账号管理分配');
       const pwd = crypto.randomBytes(6).toString('base64url');
       const id = db.prepare(`INSERT INTO users (username, password_hash, display_name, role, status, must_change, created_at, updated_at)

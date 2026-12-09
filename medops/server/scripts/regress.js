@@ -204,12 +204,13 @@ async function main() {
   const d2 = okj(await api('POST', '/api/admin/depts', { token: A, body: { name: '  急诊科  ' } }));
   assert.equal(d2.name, '急诊科', '科室名首尾空格应去掉');
   const hn = okj(await api('GET', '/api/admin/users', { token: A })).find(u => u.username === 'hn2');
-  errj(await api('PATCH', `/api/admin/users/${hn.id}`, { token: A, body: { deptIds: [dept.id, d2.id] } }), 400, 'BAD_INPUT', '护士长改成 2 个科室');
+  okj(await api('PATCH', `/api/admin/users/${hn.id}`, { token: A, body: { deptIds: [dept.id, d2.id] } }), '护士长可以管 2 个科室');
+  okj(await api('PATCH', `/api/admin/users/${hn.id}`, { token: A, body: { deptIds: [dept.id] } }), '改回 1 个科室');
   errj(await api('PATCH', `/api/admin/users/${insp.id}`, { token: A, body: { role: 'dept', deptIds: [] } }), 400, 'BAD_INPUT', '改成护士长但不给科室');
   errj(await api('PATCH', `/api/admin/users/${insp.id}`, { token: A, body: { displayName: '   ' } }), 400, 'BAD_INPUT', '显示名改成空白');
   errj(await api('PATCH', `/api/admin/depts/${dept.id}`, { token: A, body: { name: '  ' } }), 400, 'BAD_INPUT', '科室名改成空白');
   errj(await api('POST', '/api/admin/users', { token: A, body: { username: 'ghost', password: 'Pass@123', role: 'inspector', deptIds: [999999] } }), 400, 'BAD_INPUT', '指定不存在的科室');
-  ok('不能停用自己/改自己角色；护士长必须恰好 1 个科室；空白名称、不存在的科室 → 400');
+  ok('不能停用自己/改自己角色；护士长可以多个科室、但不能没有科室；空白名称、不存在的科室 → 400');
 
   step = '重置密码后旧会话失效';
   const lr = okj(await api('POST', '/api/auth/login', { body: { username: 'insp2', password: 'Pass@123' } }));
@@ -329,8 +330,11 @@ async function main() {
   un3 = okj(await api('GET', '/api/stats/unsigned', { token: Q }));
   assert.ok(!un3.days.some(x => x.deptId === kf.id), '加了设备也不应追溯建科室之前的日子');
   const compK = okj(await api('GET', `/api/stats/completion?month=${P.moOf(today)}&deptId=${kf.id}`, { token: Q }))[0];
-  assert.equal(compK.dueDays, 1, '今天新建的科室本月应巡天数应为 1（今天）');
-  ok('今天新建的科室：不追溯前 7 天缺签；本月应巡天数从建科室当天算');
+  // 新建的科室从建好后的第一个周一起算：今天是周一就是 1 天，否则本月还没开始算（0）
+  const kfStart = P.wkOf(today) === today ? today : P.addDay(P.wkOf(today), 7);
+  assert.equal(compK.dueDays, kfStart === today ? 1 : 0, `今天新建的科室从 ${kfStart} 起算`);
+  assert.equal(okj(await api('GET', `/api/depts/${kf.id}`, { token: Q })).startDate, kfStart, '科室起算日 = 建好后的第一个周一');
+  ok('今天新建的科室：不追溯前 7 天缺签；从建好后的第一个周一起算（周中建的不会因为头一周凑不齐 7 天而周签、月签卡死）');
 
   /* ======================= 登录与会话安全 ======================= */
   const raw = async (method, url, { device = 'regress-dev', headers = {}, body } = {}) => {
@@ -541,7 +545,7 @@ async function main() {
 
   step = '手机端需要的字段';
   const dl = okj(await api('GET', '/api/depts', { token: A }));
-  assert.equal(dl.find(d => d.id === kf.id).startDate, today, '今天新建、没有记录的科室，起算日是今天');
+  assert.equal(dl.find(d => d.id === kf.id).startDate, kfStart, '今天新建、没有记录的科室，起算日是建好后的第一个周一');
   assert.equal(dl.find(d => d.id === k3.id).startDate, spillWeek, '导入/补录过更早记录的科室，起算日是最早一条记录');
   const signed = okj(await api('GET', `/api/records/${k3.id}/${wksX[1]}`, { token: A }));
   const i3 = okj(await api('GET', '/api/admin/users', { token: A })).find(u => u.username === 'insp3');

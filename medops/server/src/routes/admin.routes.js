@@ -10,7 +10,7 @@ const oplog = require('../services/oplog.service');
 const { fmt: F } = oplog;
 /* 操作日志里比较改前改后用的字段（中文名 + 怎么显示） */
 const USER_F = [['username', '登录账号'], ['displayName', '姓名'], ['role', '角色', F.role], ['deptIds', '科室', F.depts], ['status', '状态', F.onoff]];
-const DEPT_F = [['name', '名称'], ['code', '编码'], ['sort', '排序'], ['status', '状态', F.onoff]];
+const DEPT_F = [['name', '名称'], ['parentId', '上级科室', F.dept], ['code', '编码'], ['sort', '排序'], ['status', '状态', F.onoff]];
 const DEV_F = [['deptId', '科室', F.dept], ['catName', '品类'], ['code', '编码'], ['name', '名称'], ['model', '型号'], ['location', '位置'],
   ['status', '状态', F.devStatus], ['sort', '排序'], ['expiryDate', '有效期'], ['expiryNote', '有效期说明'], ['remindDays', '提前提醒天数'], ['serial', '序列号']];
 const MEMBER_F = [['name', '姓名'], ['title', '职务'], ['status', '状态', F.onoff], ['sort', '排序']];
@@ -20,6 +20,7 @@ const expirySvc = require('../services/expiry.service');
 const P = require('../services/period.service');
 const DC = require('../services/device-code');
 const startSvc = require('../services/start.service');
+const deptTree = require('../services/dept-tree.service');
 
 const nowIso = () => new Date().toISOString();
 const ROLES = ['inspector', 'dept', 'equip', 'admin'];
@@ -77,7 +78,7 @@ function userJsonRow(db, u) {
     // 冻结状态要让管理员看得见、能解：以前列表里看不出谁被冻结了，只能干等或重置密码
     frozenUntil: frozenSec > 0 ? u.frozen_until : null, frozenSec };
 }
-const deptJson = d => ({ id: String(d.id), name: d.name, code: d.code, sort: d.sort, status: d.status });
+const deptJson = d => ({ id: String(d.id), name: d.name, parentId: d.parent_id != null ? String(d.parent_id) : '', code: d.code, sort: d.sort, status: d.status });
 /* 有效期入参归一化：空串=不适用；日期非法直接报错，避免脏数据静默入库 */
 function normExpiry(b, old) {
   const cur = old || {};
@@ -144,7 +145,7 @@ module.exports = async function adminRoutes(app) {
     if (!ROLES.includes(role)) throw E.badInput('role 不正确');
     if (role === 'admin' && req.user.role !== 'admin') throw E.forbidden('只有管理员可以创建管理员账号');
     const list = (Array.isArray(deptIds) ? deptIds : []).map(Number);
-    if (role === 'dept' && list.length !== 1) throw E.badInput('护士长账号必须指定恰好 1 个科室');
+    if (role === 'dept' && !list.length) throw E.badInput('护士长账号至少要指定 1 个科室（绑了上级科室自动包含它的下属科室）');
     assertDeptsExist(list);
     const taken = accountSvc.usernameTaken(db(), username);
     if (taken) throw E.conflict(accountSvc.takenMessage(taken));
@@ -186,8 +187,8 @@ module.exports = async function adminRoutes(app) {
     const nextRole = b.role != null ? b.role : u.role;
     const nextDepts = Array.isArray(b.deptIds) ? b.deptIds.map(Number)
       : db().prepare('SELECT dept_id FROM user_depts WHERE user_id = ?').all(u.id).map(r => r.dept_id);
-    // 新建时要求护士长恰好 1 个科室，修改时以前不查，能改出 0 个或多个科室的护士长
-    if (nextRole === 'dept' && nextDepts.length !== 1) throw E.badInput('护士长账号必须指定恰好 1 个科室');
+    // 护士长可以管多个科室（绑上级科室自动包含下属），但不能一个都没有
+    if (nextRole === 'dept' && !nextDepts.length) throw E.badInput('护士长账号至少要指定 1 个科室（绑了上级科室自动包含它的下属科室）');
     if (Array.isArray(b.deptIds)) assertDeptsExist(nextDepts);
     // 不能把自己锁在门外，也不能让系统没有可用的管理员
     if (u.id === req.user.id && b.status === 'off') throw E.badInput('不能停用自己正在使用的账号');
@@ -294,6 +295,15 @@ module.exports = async function adminRoutes(app) {
   });
 
   /* ---------- 科室 ---------- */
+  /* 上级科室：不传 = 不改；空 = 顶层；必须是已有科室、不能是自己或自己的下属（成环） */
+  function parentOf(v, selfId, old) {
+    if (v === undefined) return old ?? null;
+    if (v === null || v === '' || v === 0 || v === '0') return null;
+    const pid = +v;
+    if (!Number.isInteger(pid) || pid <= 0 || !db().prepare('SELECT 1 FROM depts WHERE id = ?').get(pid)) throw E.badInput('上级科室不存在');
+    if (selfId != null && deptTree.wouldCycle(selfId, pid)) throw E.badInput('不能把自己或自己的下属科室设成上级科室');
+    return pid;
+  }
   app.get('/api/admin/depts', { preHandler: guard }, async () =>
     db().prepare('SELECT * FROM depts ORDER BY sort, id').all().map(deptJson));
 
@@ -302,8 +312,9 @@ module.exports = async function adminRoutes(app) {
     const name = String(b.name || '').trim();
     if (!name) throw E.badInput('缺少科室名称');
     if (db().prepare('SELECT 1 FROM depts WHERE name = ?').get(name)) throw E.conflict('科室名称已存在');
-    const id = db().prepare('INSERT INTO depts (name, code, sort, status, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(name, String(b.code || '').trim(), sortOf(b.sort, 0), b.status === 'off' ? 'off' : 'on', nowIso()).lastInsertRowid;
+    const parent = parentOf(b.parentId, null, null);
+    const id = db().prepare('INSERT INTO depts (name, code, sort, status, created_at, parent_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(name, String(b.code || '').trim(), sortOf(b.sort, 0), b.status === 'off' ? 'off' : 'on', nowIso(), parent).lastInsertRowid;
     const created = deptJson(db().prepare('SELECT * FROM depts WHERE id = ?').get(id));
     oplog.write({ req, action: 'dept_create', target: `科室 ${name}`, summary: '新建科室', changes: oplog.diff(null, created, DEPT_F), detail: `id=${id}` });
     return created;
@@ -317,8 +328,9 @@ module.exports = async function adminRoutes(app) {
     if (!name) throw E.badInput('科室名称不能为空');
     if (name !== d.name && db().prepare('SELECT 1 FROM depts WHERE name = ?').get(name)) throw E.conflict('科室名称已存在');
     if (b.status != null && !['on', 'off'].includes(b.status)) throw E.badInput('status 不正确');
-    db().prepare('UPDATE depts SET name = ?, code = ?, sort = ?, status = ? WHERE id = ?')
-      .run(name, String(b.code ?? d.code).trim(), sortOf(b.sort, d.sort), b.status || d.status, d.id);
+    const parent = parentOf(b.parentId, d.id, d.parent_id);
+    db().prepare('UPDATE depts SET name = ?, code = ?, sort = ?, status = ?, parent_id = ? WHERE id = ?')
+      .run(name, String(b.code ?? d.code).trim(), sortOf(b.sort, d.sort), b.status || d.status, parent, d.id);
     const after = deptJson(db().prepare('SELECT * FROM depts WHERE id = ?').get(d.id));
     const changes = oplog.diff(deptJson(d), after, DEPT_F);
     if (changes.length) {
@@ -337,9 +349,13 @@ module.exports = async function adminRoutes(app) {
       || db().prepare('SELECT 1 FROM month_signs WHERE dept_id = ? LIMIT 1').get(id)) {
       return '该科室已有巡检或签字记录，禁止删除，请改为停用';
     }
-    /* 护士长账号恰好绑定 1 个科室：删了科室它就变成「没有科室的护士长」，登录后什么都看不到 */
+    /* 有下属科室的不能删：删了下属就没了上级，统计合计、护士长范围都会跟着变 */
+    const child = db().prepare('SELECT name FROM depts WHERE parent_id = ? LIMIT 1').get(id);
+    if (child) return `该科室下面还有下属科室「${child.name}」等，请先把下属科室改到别的上级（或改成顶层）再删除`;
+    /* 只绑了这一个科室的护士长：删了科室它就变成「没有科室的护士长」，登录后什么都看不到（绑了多个科室的不受影响） */
     const nurse = db().prepare(`SELECT u.username, u.display_name FROM users u JOIN user_depts ud ON ud.user_id = u.id
-      WHERE ud.dept_id = ? AND u.role = 'dept' LIMIT 1`).get(id);
+      WHERE ud.dept_id = ? AND u.role = 'dept'
+        AND NOT EXISTS (SELECT 1 FROM user_depts o WHERE o.user_id = u.id AND o.dept_id <> ud.dept_id) LIMIT 1`).get(id);
     if (nurse) return `护士长账号「${nurse.display_name}（${nurse.username}）」属于该科室，请先把它改到别的科室或停用后再删除`;
     /* 设备可以在科室之间调拨，所以"本科室没有巡检记录"不等于"本科室的设备没被巡检过"。
        漏了这一检查，删除时会撞 record_items 的外键约束，事务回滚后用户只拿到一条没有信息量的 500。 */
@@ -540,10 +556,19 @@ module.exports = async function adminRoutes(app) {
       const outside = ids.filter(id => { const v = db().prepare('SELECT dept_id FROM devices WHERE id = ?').get(id); return v && !inScope(req.user, v.dept_id); });
       if (outside.length) throw E.forbidden(`选中的设备里有 ${outside.length} 台不是本科室的，只能批量处理本科室的设备`);
     }
-    if (!['status', 'delete'].includes(b.action)) throw E.badInput('action 只能是 status / delete');
+    if (!['status', 'delete', 'transfer'].includes(b.action)) throw E.badInput('action 只能是 status / delete / transfer');
     const status = b.action === 'status' ? devStatus(b.status, null) : null;
     if (b.action === 'status' && !status) throw E.badInput('请选择要改成的状态');
-    const get = db().prepare('SELECT id, code, name FROM devices WHERE id = ?');
+    /* 批量调拨（拆分科室时把一批设备搬到新科室）：目标科室也要在操作人范围内；
+       每台各记一条「调拨」日志，和单台调拨一样，事后按设备能查到何时从哪调到哪 */
+    let toDept = null;
+    if (b.action === 'transfer') {
+      toDept = db().prepare('SELECT id, name FROM depts WHERE id = ?').get(+b.deptId);
+      if (!toDept) throw E.badInput('请选择要调拨到的科室');
+      needScope(req.user, toDept.id, '只能调拨到本科室范围内的科室；调到别的科室请联系设备科');
+    }
+    const get = db().prepare('SELECT id, code, name, dept_id FROM devices WHERE id = ?');
+    const moved = [];
     const used = db().prepare(`SELECT COUNT(*) AS n, MAX(r.date) AS last FROM record_items i
       JOIN records r ON r.id = i.record_id WHERE i.device_id = ?`);
     const out = { updated: [], deleted: [], blocked: [], missing: [] };
@@ -557,6 +582,14 @@ module.exports = async function adminRoutes(app) {
           out.updated.push(one);
           continue;
         }
+        if (toDept) {
+          if (v.dept_id !== toDept.id) {
+            db().prepare('UPDATE devices SET dept_id = ?, updated_at = ? WHERE id = ?').run(toDept.id, nowIso(), id);
+            moved.push({ ...v, from: v.dept_id });
+          }
+          out.updated.push(one);
+          continue;
+        }
         const u = used.get(id);
         if (u.n) { out.blocked.push({ ...one, days: u.n, last: u.last }); continue; }
         db().prepare('DELETE FROM devices WHERE id = ?').run(id);
@@ -564,6 +597,11 @@ module.exports = async function adminRoutes(app) {
       }
     })();
     const codes = l => listOf(l, x => DC.devLabel(x), 100);
+    for (const v of moved) {
+      oplog.write({ req, action: 'device_transfer', target: oplog.deviceLabel(v), summary: `调拨（批量）：${F.dept(v.from)} → ${toDept.name}`,
+        changes: [{ f: '科室', from: F.dept(v.from), to: toDept.name }], detail: `id=${v.id} code=${v.code} name=${v.name} from=${v.from} to=${toDept.id} batch=1` });
+    }
+    if (toDept) return out;
     if (out.updated.length) oplog.write({ req, action: 'device_batch_status', target: `${out.updated.length} 台设备`,
       summary: `批量改为「${F.devStatus(status)}」：${codes(out.updated)}`, detail: `status=${status} n=${out.updated.length} codes=${codes(out.updated)}` });
     if (out.deleted.length) oplog.write({ req, action: 'device_batch_delete', target: `${out.deleted.length} 台设备`,

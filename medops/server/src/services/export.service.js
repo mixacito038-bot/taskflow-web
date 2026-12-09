@@ -7,6 +7,7 @@ const P = require('./period.service');
 const startSvc = require('./start.service');
 const fileSvc = require('./file.service');
 const statsSvc = require('./stats.service');
+const deptTree = require('./dept-tree.service');
 const { byCode } = require('./device-code');
 const { REC_SELECT, WS_SELECT, MS_SELECT } = require('./record.service');
 
@@ -54,6 +55,62 @@ async function monthlyXlsx(deptId, month) {
   const dept = db.prepare('SELECT * FROM depts WHERE id = ?').get(deptId);
   if (!dept) throw E.notFound('科室不存在');
   if (!P.isMonth(month)) throw E.badInput('month 格式必须是 YYYY-MM（月份 01–12）');
+  const wb = new ExcelJS.Workbook();
+  addMonthSheets(wb, dept, month, '');
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+/* Excel 工作表名：最长 31 个字，不能有 []:*?/\ */
+const sheetName = (prefix, base) => {
+  const clean = String(prefix).replace(/[[\]:*?/\\]/g, '');
+  return (clean ? clean.slice(0, 31 - base.length - 1) + '·' : '') + base;
+};
+
+/* 合并月报：某科室 + 全部下属科室（科室树）一个 Excel。
+   第 1 张「汇总」：各科室和合计的应巡天数、已日签、台次、异常、周签、月签；后面每个科室各自的巡检记录、异常清单、签字。
+   scopeIds：只含这些科室（护士长的范围）；null = 全院 */
+async function monthlyTreeXlsx(rootId, month, scopeIds) {
+  const db = getDb();
+  const root = db.prepare('SELECT * FROM depts WHERE id = ?').get(+rootId);
+  if (!root) throw E.notFound('科室不存在');
+  if (!P.isMonth(month)) throw E.badInput('month 格式必须是 YYYY-MM（月份 01–12）');
+  const ids = deptTree.expand([root.id]).filter(id => scopeIds == null || scopeIds.includes(id));
+  const depts = ids.map(id => db.prepare('SELECT * FROM depts WHERE id = ?').get(id));
+  // 层级缩进：汇总表里看得出谁是谁的下属
+  const depth = new Map([[root.id, 0]]);
+  for (const d of depts) if (d.id !== root.id) depth.set(d.id, (depth.get(d.parent_id) ?? 0) + 1);
+  const comp = new Map(statsSvc.completion(ids, month).map(c => [+c.deptId, c]));
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('汇总');
+  ws.addRow([`急救设备巡检月报（合并）· ${root.name}（含下属科室）· ${month}`]).font = { bold: true, size: 14 };
+  ws.mergeCells(1, 1, 1, 7);
+  ws.addRow(['科室', '应巡天数', '已日签天数', '巡检台次', '异常台次', '周签', '月签']).font = { bold: true };
+  [28, 10, 12, 10, 10, 10, 10].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  const sum = { due: 0, signed: 0, checked: 0, ng: 0, ws: 0, wt: 0, ms: 0 };
+  for (const d of depts) {
+    const c = comp.get(d.id) || { dueDays: 0, signedDays: 0, checked: 0, ng: 0, weekSigned: 0, weekTotal: 0, monthSigned: false };
+    ws.addRow([`${'　'.repeat(depth.get(d.id) || 0)}${d.name}${d.status === 'off' ? '（已停用）' : ''}`, c.dueDays, c.signedDays, c.checked, c.ng,
+      `${c.weekSigned}/${c.weekTotal}`, c.monthSigned ? '已月签' : '未月签']);
+    sum.due += c.dueDays; sum.signed += c.signedDays; sum.checked += c.checked; sum.ng += c.ng;
+    sum.ws += c.weekSigned; sum.wt += c.weekTotal; if (c.monthSigned) sum.ms++;
+  }
+  ws.addRow([`合计（${depts.length} 个科室）`, sum.due, sum.signed, sum.checked, sum.ng, `${sum.ws}/${sum.wt}`, `${sum.ms}/${depts.length} 已月签`]).font = { bold: true };
+  ws.addRow([]);
+  ws.addRow(['说明：每个科室各自日签、周签、月签；后面各张表是每个科室自己的巡检记录、异常清单和签字（表名前是科室名）。']);
+  const used = new Set();
+  depts.forEach((d, i) => {
+    let prefix = d.name;   // 截断后重名（名字前 20 多个字一样）时加序号，Excel 不允许同名工作表
+    if (used.has(sheetName(prefix, '巡检记录'))) prefix = `${i + 1}.${d.name}`;
+    used.add(sheetName(prefix, '巡检记录'));
+    addMonthSheets(wb, d, month, prefix);
+  });
+  return { buf: Buffer.from(await wb.xlsx.writeBuffer()), root, count: depts.length };
+}
+
+/* 往工作簿里加一个科室的月报三张表（prefix 不为空时加在表名前，合并月报用） */
+function addMonthSheets(wb, dept, month, prefix) {
+  const db = getDb();
+  const deptId = dept.id;
 
   /* 巡检起算日以后才算：以前的日子当作系统还没启用，月报不列（整个月都在起算日以前的，按科室自己的起算日照实导出） */
   let start = startSvc.deptStart(dept);
@@ -71,10 +128,8 @@ async function monthlyXlsx(deptId, month) {
   }
   const devices = monthDevices(deptId, month, days[days.length - 1], itemMap);
 
-  const wb = new ExcelJS.Workbook();
-
   /* Sheet1 矩阵 */
-  const ws = wb.addWorksheet('巡检记录');
+  const ws = wb.addWorksheet(sheetName(prefix, '巡检记录'));
   ws.addRow([`急救设备巡检月报 · ${dept.name} · ${month}${from > `${month}-01` ? `（${from.slice(5)} 起）` : ''}`]);
   ws.mergeCells(1, 1, 1, 3 + days.length);
   ws.getRow(1).font = { bold: true, size: 14 };
@@ -91,7 +146,7 @@ async function monthlyXlsx(deptId, month) {
   ws.addRow(['日签', '', '', ...days.map(d => { const r = recByDate.get(d); return r && r.sign_at ? '✓' : ''; })]);
 
   /* Sheet2 异常清单 */
-  const ws2 = wb.addWorksheet('异常清单');
+  const ws2 = wb.addWorksheet(sheetName(prefix, '异常清单'));
   /* 「日签」列：月报随时都能导，月中导出时有些天还没签或签字被作废，异常要能看出是不是已签字确认的 */
   ws2.addRow(['日期', '设备编码', '设备名称', '品类', '异常说明', '巡检员', '日签']).font = { bold: true };
   [12, 14, 20, 12, 40, 12, 18].forEach((w, i) => { ws2.getColumn(i + 1).width = w; });
@@ -100,7 +155,7 @@ async function monthlyXlsx(deptId, month) {
   }
 
   /* Sheet3 签字（三级，嵌图） */
-  const ws3 = wb.addWorksheet('签字');
+  const ws3 = wb.addWorksheet(sheetName(prefix, '签字'));
   [12, 12, 10, 24, 18, 20].forEach((w, i) => { ws3.getColumn(i + 1).width = w; });
   ws3.addRow(['级别', '周期', '签字人', '意见', '时间', '签名']).font = { bold: true };
   let r = 1;
@@ -123,8 +178,6 @@ async function monthlyXlsx(deptId, month) {
       ms.sign_opinion || '', ms.sign_at, '']).number;
     embedSign(wb, ws3, ms.sign_file_id, r, 5);
   }
-
-  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
 /* 异常清单表（deptId 可选：与页面上的科室筛选一致，旧版忽略科室条件、总是导出全院） */
@@ -218,4 +271,4 @@ async function oplogXlsx(items, total) {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-module.exports = { monthlyXlsx, ngXlsx, importTemplateXlsx, deptTemplateXlsx, oplogXlsx };
+module.exports = { monthlyXlsx, monthlyTreeXlsx, ngXlsx, importTemplateXlsx, deptTemplateXlsx, oplogXlsx };

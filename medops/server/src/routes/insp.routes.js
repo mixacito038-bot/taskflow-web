@@ -10,7 +10,7 @@ const DC = require('../services/device-code');
 
 /* startDate：科室从哪天开始算「应巡」（建科室当天，或更早的第一条记录）。
    手机端的未签提醒据此不追溯建科室之前的日子 */
-const deptJson = d => ({ id: String(d.id), name: d.name, code: d.code, sort: d.sort, status: d.status,
+const deptJson = d => ({ id: String(d.id), name: d.name, parentId: d.parent_id != null ? String(d.parent_id) : '', code: d.code, sort: d.sort, status: d.status,
   startDate: statsSvc.deptStart(d) });
 const deviceJson = v => ({ id: String(v.id), deptId: String(v.dept_id), catName: v.cat_name,
   code: v.code, name: v.name, model: v.model, location: v.location, status: v.status, sort: v.sort });
