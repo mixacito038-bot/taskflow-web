@@ -24,6 +24,11 @@
   线上 OpenSSH 低于 9.8（没有内置封禁）、软件源里没有 fail2ban → 用了防火墙限速兜底（iptables INPUT 两条 recent 规则 +
   白名单 116.234.75.147，systemd 单元 medops-ssh-ratelimit 开机恢复）。下一步待做：用户 Mac 生成密钥 → key-only 关密码登录
   （要先确认这台机器上别的系统的维护人员是否也用密码登录）。用户的 Mac 用户名 yx，给命令时 Mac 写法放前面。
+  **2026-12-09 已发升级包 20261209-1033（提交 6e3e8d1，含迁移 010 depts.parent_id），等用户确认**后改上面的线上版本：
+  科室树（任何科室可选上级科室、层数不限；上级照常巡检；护士长绑上级自动管全部下属，巡检员不继承）、护士长可多科室（手机首页切换科室）、
+  统计 / 首页完成率「XX 合计（含下属）」、合并月报 monthly-tree.xlsx、设备批量调拨、新建科室从建好后的第一个周一起算；附带 ssh-guard.sh。
+  用户的场景：麻醉科本部也有设备，下面拆「麻醉科（门诊）」「麻醉科（急救）」两个下属，各配巡检员；护士长绑麻醉科。
+  模拟从 20261125-1223 起点跑完 40 项（含迁移 010 后崩溃回退）。
 - HTTPS 证书：2026-11-13 线上证书过期（ERR_CERT_DATE_INVALID），用户另买了证书，当天用独立脚本 medops-cert-update.sh
   （= deploy/tencent/update-cert.sh）换好并确认生效：泛域名 *.youhukang.com + youhukang.com，
   Xcc Trust DV TLS G3 R31 CA 签发、带完整链，**有效期至 2027-05-15**（到期前约两周提醒用户换）；旧证书备份在 /root/medops-cert-backup-20261113-130010；
