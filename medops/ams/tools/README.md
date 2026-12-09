@@ -60,6 +60,11 @@ node tools/inject-shim.js
   资产日期字段统一成 YYYY-MM-DD（包装 `XLSX.utils.sheet_to_csv`，写入 / 拉取 / 启动时归一）。原件升级时要确认
   `XLSX` 仍是全局变量、导入仍走 `sheet_to_csv`、日期字段名不变（见 shim 里 DATE_FIELDS）。
 
+- 编号防呆 / 数据整理的核心计算在 `server/src/services/ams-tidy-core.js`（服务器 manage.sh ams-tidy 也用它）：
+  构建时把它内联进 dist/shim.js，替换 shim.js 里唯一一行 `/* @@TIDY-CORE@@ */`。改了核心代码要重新注入，
+  `server/test/ams-tidy.test.js` 会检查 dist 里是不是当前版本。shim 依赖的原件约定：资产表单的字段是
+  `<label><span>字段名</span>…</label>`、「生成」按钮 title 为「按设备形态简码自动生成」、录入窗口默认设备形态是「笔记本」——
+  原件升级时要核对，对不上时防呆只是不生效，不影响 App。
 - `shim.js?v=` 的版本号取 shim 内容 sha256 前 8 位，shim 改动即自动
   换 URL 破缓存；app.bundle.js 由 nginx 按 no-cache+ETag 下发（契约 §7）。
 - 原件 `original/*.html` 是唯一事实源，dist/ 全部可再生，不要手改 dist/。

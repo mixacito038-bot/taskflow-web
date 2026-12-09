@@ -8,7 +8,8 @@
 - 代码目录：`/opt/medops`（内容 = 仓库里的 `medops/` 目录）
 - 数据目录：`/opt/medops-data`（SQLite 数据库、签名图、每日 02:30 自动备份），升级不动它
 - 运维入口：`/opt/medops/deploy/tencent/manage.sh`（状态 / 日志 / 备份 / 恢复 / 升级 / 体检 / 重置管理员 / 改端口 / reset-data 清空数据只留 admin /
-  ams-restore 资产盘点数据还原：服务器每份资产数据留 20 版，列出改动、撤销误覆盖，第 9 版起有）
+  ams-restore 资产盘点数据还原：服务器每份资产数据留 20 版，列出改动、撤销误覆盖，第 9 版起有 /
+  ams-tidy 资产数据整理：一号多台拆开、编号前缀和设备形态不符重新编号，先列计划、yes 才改、改前备份、出换标签清单）
   给用户的命令尽量用英文子命令（reset-data、check 等）：中文在部分电脑的终端里会乱码
 - 对外地址：`https://xunjian.youhukang.com`（443 端口；`/xunjian/` 手机端、`/admin/` 管理后台、`/pandian/` 资产盘点）
 - 同一台机器还跑着别人的服务（8910/8911、flowdesk 等）：只动 medops 项目自己的容器，不要做影响全机的操作
@@ -73,3 +74,6 @@
   所有修正只写在 `medops/ams/shim/shim.js`（登录对账、云同步、导入日期统一都在这里），然后
   `cd medops/ams && node tools/inject-shim.js --src original/pandian-v1.10.7.html` 重新生成 `ams/dist` 并提交；
   发版时 build-release.sh 后面要加 `ams/dist`。浏览器测试见会话里的 ams-ui.mjs 思路（多个浏览器上下文 = 多台电脑）。
+  例外：编号防呆 / 数据整理的核心计算在 `medops/server/src/services/ams-tidy-core.js`（ES5），服务器 manage.sh ams-tidy 和
+  shim 共用一份，inject-shim.js 构建时替换 shim.js 里的 `/* @@TIDY-CORE@@ */`；改了它要重新注入（server/test/ams-tidy.test.js 会查）。
+  资产编号规则：一物一码、编号永不复用（取号把历史资产编号也算进去），类别错了重新编号、不要报废重录。

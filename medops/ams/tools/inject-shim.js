@@ -6,7 +6,8 @@
  * <script> 块（React bundle）：
  *   - bundle 内容原样写入 dist/app.bundle.js
  *   - 原位置替换为 <script src="shim.js?v=<shim内容hash前8位>"></script>
- *   - shim/shim.js 拷入 dist/，写 dist/index.html 与 dist/manifest.json
+ *   - shim/shim.js 拷入 dist/（其中的 @@TIDY-CORE@@ 占位行换成 server/src/services/ams-tidy-core.js），
+ *     写 dist/index.html 与 dist/manifest.json
  *
  * 幂等：每次全量从原件重新生成 dist/，重复执行结果一致（仅 builtAt 变化）。
  * 用法：node tools/inject-shim.js [--src <原件路径>]
@@ -29,7 +30,16 @@ const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 const srcPath = arg('--src') || DEFAULT_SRC;
 const html = fs.readFileSync(srcPath, 'utf8');
-const shimJs = fs.readFileSync(SHIM_SRC, 'utf8');
+// 编号防呆的核心计算和服务器 manage.sh ams-tidy 共用一份：构建时内联进 shim（替换占位行）
+const TIDY_CORE = path.join(ROOT, '..', 'server', 'src', 'services', 'ams-tidy-core.js');
+const PLACEHOLDER = '/* @@TIDY-CORE@@ */';
+let shimJs = fs.readFileSync(SHIM_SRC, 'utf8');
+if (shimJs.split(PLACEHOLDER).length !== 2) {
+  console.error('shim.js 里应当恰好有一处 ' + PLACEHOLDER);
+  process.exit(1);
+}
+const core = fs.readFileSync(TIDY_CORE, 'utf8');
+shimJs = shimJs.replace(PLACEHOLDER, () => '/* ---- 内联自 server/src/services/ams-tidy-core.js（勿在 dist 里改） ---- */\n' + core);
 
 // 顺序扫描全部 <script> 块（不重叠），取内容最大的一个
 const blocks = [];

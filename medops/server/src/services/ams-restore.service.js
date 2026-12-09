@@ -16,6 +16,8 @@ const amsSvc = require('./ams.service');
 
 const RESTORE_DEVICE = 'ams-restore'; // 每次还原用 ams-restore:<时间>，两次还原永远是两次改动（撤销还原才对得上）
 const isRestore = dev => String(dev || '').startsWith(RESTORE_DEVICE);
+const TIDY_DEVICE = 'ams-tidy'; // manage.sh ams-tidy（数据整理）的写入：是有意的服务器操作，不当成误操作推荐
+const isTidy = dev => String(dev || '').startsWith(TIDY_DEVICE);
 const GROUP_MS = 3000; // 同一台电脑 3 秒内连着写的，算一次改动
 
 /* 数据份（key）的中文名：只列用户认得出的几份，其余按 key 原样显示 */
@@ -98,7 +100,7 @@ const countIn = (state, key) => { const s = state.get(key); return !s ? 0 : s.un
 function suspectIndex(evs) {
   for (let i = evs.length - 1; i >= 0; i--) {
     const e = evs[i];
-    if (isRestore(e.dev)) continue;
+    if (isRestore(e.dev) || isTidy(e.dev)) continue;
     const hadData = SUMMARY_KEYS.some(k => (countIn(e.before, k) || 0) > 0);
     if (!hadData) continue;
     const pairs = SUMMARY_KEYS.filter(k => e.keys.includes(k)).map(k => [countIn(e.before, k), countIn(e.after, k)]);
@@ -266,4 +268,4 @@ function apply(idx, db = getDb(), opts = {}) {
   return { ...p, written: p.changes.length };
 }
 
-module.exports = { listEvents, suspectIndex, plan, apply, labelOf, countOf, isRestore, mergeValues, RESTORE_DEVICE, SUMMARY_KEYS };
+module.exports = { listEvents, suspectIndex, plan, apply, labelOf, countOf, isRestore, isTidy, mergeValues, RESTORE_DEVICE, TIDY_DEVICE, SUMMARY_KEYS };

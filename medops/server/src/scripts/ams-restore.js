@@ -39,7 +39,9 @@ function describe(e) {
     const b = R.countOf((e.before.get(k) || {}).value), a = R.countOf((e.after.get(k) || {}).value);
     return `${R.labelOf(k)} ${num(b)} → ${num(a)}`;
   }).join('、');
-  const who = R.isRestore(e.dev) ? '（服务器上的还原操作）' : `电脑 ${String(e.dev || '?').slice(0, 8)}${e.user ? ' · 账号 ' + e.user : ''}`;
+  const who = R.isRestore(e.dev) ? '（服务器上的还原操作）'
+    : R.isTidy(e.dev) ? '（服务器上的数据整理 ams-tidy：拆分 / 重新编号）'
+      : `电脑 ${String(e.dev || '?').slice(0, 8)}${e.user ? ' · 账号 ' + e.user : ''}`;
   return { what, counts, who };
 }
 

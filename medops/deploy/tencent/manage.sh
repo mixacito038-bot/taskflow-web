@@ -214,6 +214,72 @@ case "${1:-帮助}" in
     echo "  想撤销这次还原：再执行一次 bash ${SELF} ams-restore，选最上面那条「服务器上的还原操作」。"
     ;;
 
+  资产整理|ams-tidy)
+    # 资产盘点数据整理：一个编号对应多台 → 拆开；资产编号前缀和设备形态不符 → 重新编号。
+    #   bash manage.sh ams-tidy                 检查（只读）→ 输入 yes → 先备份 → 全部修正 → 换标签清单
+    #   bash manage.sh ams-tidy recode 编号…    只给这几条重新编号（「需要人工确认」的也照改）
+    #   bash manage.sh ams-tidy split 编号…     只拆这几条
+    #   bash manage.sh ams-tidy keep 编号…      这几条保持原样，以后不再提示
+    shift
+    SUB="${1:-}"
+    case "${SUB}" in
+      ''|check) MODE=fix ;;
+      recode|split|keep)
+        MODE="${SUB}"; shift
+        [ $# -gt 0 ] || { echo "  用法：bash ${SELF} ams-tidy ${SUB} 编号 [编号…]"; exit 1; } ;;
+      *) echo "  不认识的参数：${SUB}。用法：bash ${SELF} ams-tidy [recode|split|keep 编号…]"; exit 1 ;;
+    esac
+    say "资产盘点数据整理（只动资产盘点系统的数据，巡检数据不动）"
+    if [ "${MODE}" = fix ]; then
+      docker compose exec -T api node src/scripts/ams-tidy.js || exit 1
+      N=$(docker compose exec -T api node src/scripts/ams-tidy.js --count 2>/dev/null | tr -d '\r\n ' || true)
+      case "${N}" in ''|*[!0-9]*) echo "  ✗ 没能算出修正条数，没有改动任何数据"; exit 1 ;; esac
+      echo
+      if [ "${N}" -eq 0 ]; then echo "  没有能自动修正的数据（标着 ✗ / ⚠ 的请按提示在资产盘点页面里处理）。"; exit 0; fi
+      echo "  有个别不想拆 / 不想改的：先输入 n 退出，执行 bash ${SELF} ams-tidy keep 编号 标记保留，再重新执行这条。"
+      read -r -p "  按上面的计划修正这 ${N} 条，请输入 yes 后回车（输入别的都会取消）：" c || c=""
+      ARGS=(--fix --yes)
+    else
+      FLAG="--${MODE}"
+      case "${MODE}" in
+        recode) echo "  将给这几条重新编号（旧编号记入历史资产编号）：$*" ;;
+        split)  echo "  将把这几条拆成每台一条（第 1 台保留原编号）：$*" ;;
+        keep)   echo "  这几条保持原样，以后不再提示：$*" ;;
+      esac
+      read -r -p "  确认请输入 yes 后回车（输入别的都会取消）：" c || c=""
+      ARGS=("${FLAG}" "$@" --yes)
+    fi
+    [ "${c}" = yes ] || { echo "  已取消，没有改动任何数据。"; exit 0; }
+    OUT="${MEDOPS_OUT_DIR:-/root}/medops-before-ams-tidy-$(date +%Y%m%d-%H%M%S).tar.gz"
+    echo "  正在备份…"
+    if ! bash "${SELF}" backup "${OUT}" > /dev/null 2>&1 || [ ! -s "${OUT}" ]; then
+      echo "  ✗ 备份没有成功，为安全起见没有修改任何数据。"; exit 1
+    fi
+    echo "  ✓ 已备份：${OUT}"
+    LOG=$(mktemp)
+    if ! docker compose exec -T api node src/scripts/ams-tidy.js "${ARGS[@]}" > "${LOG}" 2>&1; then
+      grep -v '^CSV:' "${LOG}" || true; rm -f "${LOG}"
+      echo "  ✗ 没有完成，数据保持原样（备份在 ${OUT}）"; exit 1
+    fi
+    grep -v '^CSV:' "${LOG}" || true
+    CSV_IN=$(grep '^CSV:' "${LOG}" | tail -1 | cut -d: -f2- | tr -d '\r' || true)
+    rm -f "${LOG}"
+    echo
+    if [ -n "${CSV_IN}" ]; then
+      case "${CSV_IN}" in /data/*) CSV_HOST="${DATA_DIR}/${CSV_IN#/data/}" ;; *) CSV_HOST="${CSV_IN}" ;; esac  # 容器里的 /data = 宿主的数据目录
+      CSV_OUT="${MEDOPS_OUT_DIR:-/root}/medops-ams-labels-$(date +%Y%m%d-%H%M%S).csv"
+      if cp "${CSV_HOST}" "${CSV_OUT}" 2>/dev/null; then
+        IP=$(curl -s --max-time 5 https://api.ipify.org 2>/dev/null || echo 服务器IP)
+        echo "  换标签清单（Excel 可直接打开）：${CSV_OUT}"
+        echo "  下载到自己电脑："
+        echo "    Mac（终端）：scp root@${IP}:${CSV_OUT} ~/Downloads/"
+        echo "    Windows（PowerShell）：scp root@${IP}:${CSV_OUT} \"\$HOME\\Downloads\\\""
+      fi
+    fi
+    echo "  各电脑上打开着的资产盘点页面 30 秒内会自动刷新成修正后的数据。"
+    echo "  想撤销这次整理：bash ${SELF} ams-restore，选「服务器上的数据整理」那一次。"
+    ;;
+
   重置管理员|reset-admin)
     say "重置/新建管理员账号"
     read -r -p "  账号名: " AU
@@ -284,6 +350,8 @@ case "${1:-帮助}" in
   bash manage.sh doctor          服务器体检：负载、内存、磁盘、Docker、网页、证书、备份、最近报错，只读
   bash manage.sh ssh-guard       SSH 防暴力破解：不加参数看现状；protect 开自动封禁；key-only 只许密钥登录；undo 全部撤销
   bash manage.sh ams-restore     资产盘点数据还原：列出最近的改动，把误操作（如误选「使用本机数据」）撤销回去
+  bash manage.sh ams-tidy        资产盘点数据整理：一个编号对应多台 → 拆开；编号前缀和设备形态不符 → 重新编号；
+                                 先列出计划（只读），输入 yes 才改，改前自动备份，并给出换标签清单
   bash manage.sh 重置管理员       忘记管理员密码时用
   bash manage.sh reset-data       清空巡检数据（科室、设备、账号、记录、签字），只保留 admin 账号；会先自动备份
   bash manage.sh 改端口 <新端口>  换对外端口（会先查端口是否被占用）

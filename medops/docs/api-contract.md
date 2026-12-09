@@ -174,6 +174,27 @@ shim 另把资产 `receiveDate/purchaseDate/lastMaintain/warrantyEnd/disposeDate
 服务器还原：`node src/scripts/ams-restore.js [--show N | --to N --yes | --suggest]`（manage.sh ams-restore），
 按 ams_kv_history 把各 key 退回到第 N 次改动（同一设备、同一账号、相邻 ≤3 秒的写入为一次）开始前的版本，走 push 同一写入路径。
 
+资产编号规则与数据整理（2026-12）：
+- 电脑资产编号 `YH-<设备形态简码>-五位数`，部门资产编号 `<部门简码>-五位数`，其他资产 `<区域简码>-<分类简码>-五位数`；
+  取号 = 前缀下最大号 + 1（同 App 的 cd()），另外把所有「历史资产编号」（其他资产：备注里的「原编号：」）算进去，**编号永不复用**；
+  报废、改号留下的空号是正常的。一物一码：一个编号只对应一台。
+- 核心计算 `server/src/services/ams-tidy-core.js`（ES5，无依赖），服务器命令与浏览器 shim **共用一份**
+  （`ams/tools/inject-shim.js` 构建时替换 shim.js 里的 `/* @@TIDY-CORE@@ */`）。
+- 服务器命令 `node src/scripts/ams-tidy.js [--count | --fix --yes | --recode 编号… --yes | --split 编号… --yes | --keep 编号… --yes]`
+  （manage.sh ams-tidy）：
+  - 一号多台（电脑台账，数量 > 1、未报废）→ 拆成每台一条：第 1 台保留 id / 编号 / 历史，其余新 id、新编号、新部门资产编号、
+    `splitFrom` 指回原记录，SN 恰好能拆成 N 个才逐台分配，固定资产编号清空，复制原记录的入库 / 签收流水（日期不变）；
+  - 编号前缀和设备形态不符 → 按当前设备形态重新编号，旧号进 `historyCode`，流转的 `assetCode` 换新号（原号留在 `assetCodeWas`）；
+    型号写着编号那个类别、不像当前类别的标「需要人工确认」，只在点名 `--recode` 时才改；
+  - 进行中 / 暂停的盘点：核对结果复制给拆出的几台、快照（`snap`）换成逐台和新号；已完成 / 已终止不动；
+  - 记录上的 `tidyIgnore: ['split'|'prefix']` = 保持原样不再提示；缺简码、拆过又被改回数量 > 1 的不自动处理；
+  - 一个 immediate 事务里读最新数据、重算、走 push 写入（device_id `ams-tidy:<时间>`），审计 `ams_tidy`；
+    ams-restore 把这类改动标为「服务器上的数据整理」、不当误操作推荐，可按普通改动撤销。
+- shim 端（编号防呆）：录入新资产时设备形态默认不选；编号前缀和设备形态不符时表单内提示 +「重新生成编号」
+  （新资产谁都能用；已有资产限超级管理员或「编辑资产 + 全院范围」的角色）；编辑保存只改了 1 条且编号变了 →
+  旧号自动追加进 `historyCode`、流转和进行中的快照盘点换新号；保存后仍不符 / 一号多台 / 用了别人历史里的号 → 右下角提示；
+  App 的「生成」发出历史里的号时自动跳过；提示文字含「编号」的搜索框输入旧编号 → 提示新编号；隐藏「固定资产编号」旁的「生成」。
+
 ## 6. 服务端技术栈与目录（server 组件）
 
 Fastify v4 + better-sqlite3(WAL) + bcryptjs + @fastify/jwt + @fastify/cookie + @fastify/rate-limit +
