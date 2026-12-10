@@ -1077,6 +1077,27 @@ async function main() {
     const mine = okj(await api('GET', `/api/stats/month-states?months=${months[1]}`, { token: N }));
     assert.deepEqual(mine.map(x => x.deptId), [String(dept.id)], '护士长只返回本科室');
     assert.deepEqual(mine[0], await h5State(N, depts.find(x => x.id === String(dept.id)), months[1]), '护士长看到的和逐科室算的一样');
+    /* 科室换成「工作日」+ 工作日历（一整周放假、一个调休上班的周六）+ 护士长单天安排后再比一遍：
+       休息日不算应巡天数、整周放假的周不要求周签，批量接口和手机端算法仍要逐项一致 */
+    {
+      const before = new Map(all.map(x => [`${x.deptId}|${x.month}`, x]));
+      okj(await api('PUT', `/api/admin/depts/${dept.id}/schedule`, { token: Q, body: { mode: 'workday', from: `${months[5]}-01` } }));
+      const hw = P.wkOf(`${months[2]}-15`);
+      okj(await api('PUT', '/api/admin/work-calendar', { token: Q, body: { from: hw, to: P.addDay(hw, 4), kind: 'rest', name: '回归放假' } }));
+      const sat = P.addDay(P.wkOf(P.addDay(today, 14)), 5);
+      okj(await api('PUT', '/api/admin/work-calendar', { token: Q, body: { from: sat, to: sat, kind: 'work', name: '回归调休' } }));
+      const mk = await api('PUT', '/api/admin/day-marks', { token: N, body: { deptId: dept.id, date: today, kind: 'rest', note: '回归' } });
+      assert.ok([200, 409].includes(mk.status), '今天所在周已周签时 409，否则成功：' + mk.status);
+      const all2 = okj(await api('GET', `/api/stats/month-states?months=${months.join(',')}`, { token: Q }));
+      const depts2 = okj(await api('GET', '/api/depts', { token: Q })).filter(d => d.status === 'on');
+      for (const d of depts2) for (const m of months)
+        assert.deepEqual(all2.find(x => x.deptId === d.id && x.month === m), await h5State(Q, d, m), `休息日 ${d.name} ${m}`);
+      const mine2 = m => all2.find(x => x.deptId === String(dept.id) && x.month === m);
+      assert.ok(months.some(m => mine2(m).dueDays < before.get(`${dept.id}|${m}`).dueDays), '换成工作日后应巡天数变少');
+      if (before.get(`${dept.id}|${months[2]}`).weeks.includes(hw)) assert.ok(!mine2(months[2]).weeks.includes(hw), '整周放假的周不要求周签');
+      for (const d of depts2.filter(x => x.id !== String(dept.id)))
+        for (const m of months) assert.equal(all2.find(x => x.deptId === d.id && x.month === m).dueDays, before.get(`${d.id}|${m}`).dueDays, `每天的科室不受工作日历影响：${d.name} ${m}`);
+    }
     errj(await api('GET', '/api/stats/month-states?months=2026-13', { token: Q }), 400, 'BAD_INPUT', '非法月份');
     const m13 = []; for (let m = P.moOf(today), i = 0; i < 13; i++, m = P.prevMonth(m)) m13.push(m);
     errj(await api('GET', `/api/stats/month-states?months=${m13.join(',')}`, { token: Q }), 400, 'BAD_INPUT', '一次最多 12 个月');
@@ -1089,7 +1110,7 @@ async function main() {
     const lim = okj(await api('GET', `/api/records?from=${from}&to=${today}&limit=7&active=1`, { token: Q }));
     assert.deepEqual(lim.map(r => r.deptId + '|' + r.date), want.map(r => r.deptId + '|' + r.date), '最近 7 条、新的在前');
     assert.ok(full.length > 7, '比对的记录要多于 7 条');
-    ok(`${depts.length} 个科室 × ${months.length} 个月（${busy} 项有巡检 / 签字）：批量接口与逐科室计算逐项一致；范围按角色收窄；记录可只取最近 N 条`);
+    ok(`${depts.length} 个科室 × ${months.length} 个月（${busy} 项有巡检 / 签字）：批量接口与逐科室计算逐项一致（含换成工作日、节假日、单天安排后）；范围按角色收窄；记录可只取最近 N 条`);
   }
 
   step = '资产盘点：另一台电脑误选「使用本机数据」整份覆盖 → 服务器命令还原';

@@ -96,6 +96,31 @@ test('判定顺序：单独安排 → 巡检日规则 → 工作日历；每天�
 });
 function weekdaysRec(w) { return weekdays(w).map(d => ({ date: d, sign: true, checks: {} })); }
 
+test('手机端的判定代码和服务器逐字一致（WORKDAY-CORE-BEGIN … END）；手机端的 requiredWeeks / countDue 同口径', () => {
+  const cut = s => { const b = s.indexOf('/* WORKDAY-CORE-BEGIN'), e = s.indexOf('/* WORKDAY-CORE-END */');
+    assert.ok(b >= 0 && e > b, '找不到 WORKDAY-CORE 标记'); return s.slice(b, e); };
+  const srv = fs.readFileSync(path.join(ROOT, 'src/services/workday-core.js'), 'utf8');
+  const h5 = fs.readFileSync(path.join(ROOT, '../h5/index.html'), 'utf8');
+  assert.equal(cut(h5), cut(srv), '改了 workday-core.js 要把同一段复制到 h5/index.html');
+  /* 把手机端的几个纯函数抠出来跑一遍，和服务器对比 */
+  /* 从 const name= 起取到这条语句结束（括号配平后的第一个换行） */
+  const pick = name => { const b = h5.search(new RegExp(`^const ${name}=`, 'm')); assert.ok(b >= 0, name);
+    let depth = 0, i = b; for (; i < h5.length; i++) { const c = h5[i];
+      if ('({['.includes(c)) depth++; else if (')}]'.includes(c)) depth--; else if (c === '\n' && depth === 0) break; }
+    return h5.slice(b, i); };
+  const src = ['pad', 'D', 'fmt', 'addDay', 'wkOf', 'wkDays', 'moOf', 'wksOfMonth', 'requiredWeeks', 'daysBetween', 'countDue'].map(pick).join('\n');
+  const h = new Function(src + '\nreturn {requiredWeeks, countDue};')();
+  const info = { modes: [{ from: '2026-12-07', mode: 'workday' }], marks: { '2026-12-19': { kind: 'work' } },
+    cal: { '2027-01-01': { kind: 'rest', name: '元旦' }, '2027-02-15': { kind: 'rest' }, '2027-02-16': { kind: 'rest' }, '2027-02-17': { kind: 'rest' },
+      '2027-02-18': { kind: 'rest' }, '2027-02-19': { kind: 'rest' } } };
+  const due = W.dueFn(info);
+  for (const m of ['2026-11', '2026-12', '2027-01', '2027-02']) for (const st of [null, '2026-11-23', '2026-12-09'])
+    assert.deepEqual(h.requiredWeeks(m, st, due), P.requiredWeeks(m, st, due), `${m} ${st}`);
+  assert.ok(!P.requiredWeeks('2027-02', null, due).includes('2027-02-15'), '整周放假的周不要求周签');
+  for (const [a, b] of [['2026-12-01', '2026-12-31'], ['2027-02-01', '2027-02-28'], ['2026-12-10', '2026-12-09']])
+    assert.equal(h.countDue(a, b, due), P.countDue(a, b, due), `${a}~${b}`);
+});
+
 test('巡检日规则：只有设备科能改；校验模式和日期；改了记操作日志', async () => {
   assert.equal((await setSched('workday', W0, nurse)).status, 403, '护士长不能改巡检日规则');
   assert.equal((await setSched('workday', W0, insp)).status, 403, '巡检员不能改');
