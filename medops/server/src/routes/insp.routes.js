@@ -10,8 +10,11 @@ const DC = require('../services/device-code');
 
 /* startDate：科室从哪天开始算「应巡」（建科室当天，或更早的第一条记录）。
    手机端的未签提醒据此不追溯建科室之前的日子 */
-const deptJson = d => ({ id: String(d.id), name: d.name, parentId: d.parent_id != null ? String(d.parent_id) : '', code: d.code, sort: d.sort, status: d.status,
-  startDate: statsSvc.deptStart(d) });
+/* work：巡检日规则和单独安排（手机端据此判断哪天是休息日，工作日历另取 /api/work-calendar） */
+const workSvc = require('../services/workday.service');
+const deptJson = (d, info) => ({ id: String(d.id), name: d.name, parentId: d.parent_id != null ? String(d.parent_id) : '', code: d.code, sort: d.sort, status: d.status,
+  startDate: statsSvc.deptStart(d), work: workSvc.publicInfo(info || workSvc.infoOf(d.id)) });
+const deptsJson = rows => { const info = workSvc.infos(rows.map(r => r.id)); return rows.map(r => deptJson(r, info.get(r.id))); };
 const deviceJson = v => ({ id: String(v.id), deptId: String(v.dept_id), catName: v.cat_name,
   code: v.code, name: v.name, model: v.model, location: v.location, status: v.status, sort: v.sort });
 const memberJson = m => ({ id: String(m.id), deptId: String(m.dept_id), name: m.name, title: m.title,
@@ -23,11 +26,13 @@ module.exports = async function inspRoutes(app) {
   /* ---------- 基础数据（按角色过滤范围） ---------- */
   app.get('/api/depts', { preHandler: [app.auth] }, async req => {
     const ids = app.visibleDeptIds(req.user);
-    if (ids == null) return db().prepare('SELECT * FROM depts ORDER BY sort, id').all().map(deptJson);
+    if (ids == null) return deptsJson(db().prepare('SELECT * FROM depts ORDER BY sort, id').all());
     if (!ids.length) return [];
-    return db().prepare(`SELECT * FROM depts WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY sort, id`)
-      .all(...ids).map(deptJson);
+    return deptsJson(db().prepare(`SELECT * FROM depts WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY sort, id`)
+      .all(...ids));
   });
+  /* 全院工作日历（法定节假日 / 调休上班）：所有登录角色都能读，手机端判断休息日用 */
+  app.get('/api/work-calendar', { preHandler: [app.auth] }, async () => workSvc.calList());
 
   app.get('/api/depts/:id', { preHandler: [app.auth] }, async req => {
     app.assertDeptScope(req.user, +req.params.id);

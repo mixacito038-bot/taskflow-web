@@ -52,6 +52,10 @@ if (!yes) {
 const files = db.prepare('SELECT rel_path FROM files').all().map(f => f.rel_path);
 db.transaction(() => {
   // 顺序按外键依赖：先删引用别人的
+  // 迁移 011 的巡检日规则、休息日安排也引用科室（工作日历是全院设置，留着）；老库没有这两张表就跳过
+  for (const t of ['dept_schedules', 'dept_day_marks']) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t)) db.exec(`DELETE FROM ${t};`);
+  }
   db.exec(`DELETE FROM record_items; DELETE FROM records; DELETE FROM week_signs; DELETE FROM month_signs;
     DELETE FROM members; DELETE FROM devices; DELETE FROM user_depts; DELETE FROM depts;`);
   // 账号删了，它的登录令牌、登录过的设备记录随外键一起删掉（ON DELETE CASCADE）

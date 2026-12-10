@@ -21,6 +21,8 @@ const P = require('../services/period.service');
 const DC = require('../services/device-code');
 const startSvc = require('../services/start.service');
 const deptTree = require('../services/dept-tree.service');
+const workSvc = require('../services/workday.service');
+const W = require('../services/workday-core');
 
 const nowIso = () => new Date().toISOString();
 const ROLES = ['inspector', 'dept', 'equip', 'admin'];
@@ -304,8 +306,16 @@ module.exports = async function adminRoutes(app) {
     if (selfId != null && deptTree.wouldCycle(selfId, pid)) throw E.badInput('不能把自己或自己的下属科室设成上级科室');
     return pid;
   }
-  app.get('/api/admin/depts', { preHandler: guard }, async () =>
-    db().prepare('SELECT * FROM depts ORDER BY sort, id').all().map(deptJson));
+  app.get('/api/admin/depts', { preHandler: guard }, async () => {
+    const rows = db().prepare('SELECT * FROM depts ORDER BY sort, id').all();
+    const info = workSvc.infos(rows.map(r => r.id));
+    const t = P.today();
+    return rows.map(r => {
+      const i = info.get(r.id);
+      const next = i.modes.find(m => m.from > t);   // 以后某天起才生效的改动
+      return { ...deptJson(r), workMode: W.modeOn(i, t), workNext: next ? { from: next.from, mode: next.mode } : null };
+    });
+  });
 
   app.post('/api/admin/depts', { preHandler: guard }, async req => {
     const b = req.body || {};
@@ -366,6 +376,8 @@ module.exports = async function adminRoutes(app) {
   }
   /* 删除科室：连同它下面的签字人名单、（没巡检过的）设备、账号的科室关联 */
   function deleteDept(id) {
+    db().prepare('DELETE FROM dept_schedules WHERE dept_id = ?').run(id);   // 巡检日规则、休息日安排（迁移 011）
+    db().prepare('DELETE FROM dept_day_marks WHERE dept_id = ?').run(id);
     db().prepare('DELETE FROM members WHERE dept_id = ?').run(id);
     db().prepare('DELETE FROM devices WHERE dept_id = ?').run(id);
     db().prepare('DELETE FROM user_depts WHERE dept_id = ?').run(id);
@@ -449,6 +461,68 @@ module.exports = async function adminRoutes(app) {
       changes: before === c.value ? [] : [{ f: '巡检起算日', from: before || '（不限）', to: c.value || '（不限）' }],
       detail: `inspect_start=${c.value || ''}` });
     return { inspectStart: c.value };
+  });
+
+  /* ---------- 巡检日与休息日（迁移 011） ----------
+     科室巡检日规则（每天 / 工作日）和全院工作日历只有设备科能改；某一天安排休息 / 上班，护士长也能改（只限自己的科室）。
+     改动不能让已经周签 / 月签的周变成缺签（workday.service 里逐天检查）。 */
+  app.get('/api/admin/work-calendar', { preHandler: deptGuard }, async () => workSvc.calList());
+  app.put('/api/admin/work-calendar', { preHandler: guard }, async req => {
+    const r = workSvc.setCalendar(req.user, req.body);
+    const kindText = r.kind === 'rest' ? '放假' : r.kind === 'work' ? '调休上班' : '删除';
+    const range = r.from === r.to ? r.from : `${r.from} 至 ${r.to}`;
+    oplog.write({ req, action: 'work_calendar', target: '工作日历',
+      summary: r.kind ? `${range}（${r.days} 天）设为「${r.name} ${kindText}」` : `删除 ${range} 的工作日历安排`,
+      detail: `from=${r.from} to=${r.to} kind=${r.kind} name=${r.name}` });
+    return { ok: true, ...r, list: workSvc.calList() };
+  });
+  app.put('/api/admin/depts/:id/schedule', { preHandler: guard }, async req => {
+    const r = workSvc.setSchedule(req.user, req.params.id, req.body);
+    if (r.changed) {
+      oplog.write({ req, action: 'dept_schedule', target: `科室 ${r.dept.name}`,
+        summary: `巡检日从 ${r.from} 起改为「${workSvc.modeText(r.mode)}」${r.mode === 'workday' ? '：周末、法定节假日不要求日签，调休上班日要求' : '：每天都要求日签'}`,
+        changes: r.oldMode === r.mode ? [] : [{ f: '巡检日', from: workSvc.modeText(r.oldMode), to: workSvc.modeText(r.mode) + `（${r.from} 起）` }],
+        detail: `deptId=${r.dept.id} from=${r.from} mode=${r.mode}` });
+    }
+    return workSvc.getSchedule(r.dept.id);
+  });
+  /* 某科室某个月每天的安排（后台「休息日安排」月历用）：要不要日签、为什么、谁标的、是否已签 / 已锁定 */
+  app.get('/api/admin/workdays', { preHandler: deptGuard }, async req => {
+    const deptId = +(req.query.deptId || 0), month = String(req.query.month || '');
+    if (!deptId) throw E.badInput('缺少 deptId');
+    if (!P.isMonth(month)) throw E.badInput('month 格式必须是 YYYY-MM');
+    needScope(req.user, deptId, '只能查看本科室的安排');
+    const dept = db().prepare('SELECT * FROM depts WHERE id = ?').get(deptId);
+    if (!dept) throw E.notFound('科室不存在');
+    const info = workSvc.infoOf(deptId);
+    const first = `${month}-01`, last = P.addDay(P.fmt((() => { const d = P.D(first); d.setMonth(d.getMonth() + 1); return d; })()), -1);
+    const signed = new Set(db().prepare('SELECT date FROM records WHERE dept_id = ? AND date >= ? AND date <= ? AND sign_at IS NOT NULL')
+      .all(deptId, first, last).map(r => r.date));
+    const ws = new Set(db().prepare('SELECT week_start FROM week_signs WHERE dept_id = ?').all(deptId).map(r => r.week_start));
+    const ms = new Set(db().prepare('SELECT month FROM month_signs WHERE dept_id = ?').all(deptId).map(r => r.month));
+    const start = startSvc.deptStart(dept);
+    const days = [];
+    for (let d = first; d <= last; d = P.addDay(d, 1)) {
+      const di = W.dayInfo(info, d);
+      days.push({ date: d, weekday: W.weekday(d), due: di.due, why: di.why, label: di.label, note: di.note || '', by: di.by || '',
+        mark: info.marks[d] ? info.marks[d].kind : '', cal: info.cal[d] || null, mode: W.modeOn(info, d),
+        beforeStart: d < start, signed: signed.has(d), locked: ws.has(P.wkOf(d)) || ms.has(P.signMonthOf(d)) });
+    }
+    return { deptId: String(deptId), deptName: dept.name, month, start, mode: W.modeOn(info, P.today()), modes: info.modes, days,
+      canSchedule: ['equip', 'admin'].includes(req.user.role) };
+  });
+  app.put('/api/admin/day-marks', { preHandler: deptGuard }, async req => {
+    const b = req.body || {};
+    const deptId = +(b.deptId || 0);
+    if (!deptId) throw E.badInput('缺少 deptId');
+    needScope(req.user, deptId, '只能安排本科室的休息日');
+    const r = workSvc.setMark(req.user, deptId, String(b.date || ''), b);
+    const what = r.kind === 'rest' ? '休息（不要求日签）' : r.kind === 'work' ? '上班（要求日签）' : '恢复默认';
+    oplog.write({ req, action: 'day_mark', target: `科室 ${r.dept.name} ${r.date}`,
+      summary: `${r.date} 安排为${what}${r.note ? '：' + r.note : ''}`,
+      changes: [{ f: r.date, from: r.was.due ? '要求日签' : `不要求（${r.was.label}）`, to: r.now.due ? '要求日签' : `不要求（${r.now.label}）` }],
+      detail: `deptId=${r.dept.id} date=${r.date} kind=${r.kind}` });
+    return { ok: true, date: r.date, kind: r.kind, due: r.now.due, label: r.now.label };
   });
 
   /* ---------- 设备台账 ---------- */

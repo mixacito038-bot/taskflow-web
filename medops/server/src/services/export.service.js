@@ -8,6 +8,8 @@ const startSvc = require('./start.service');
 const fileSvc = require('./file.service');
 const statsSvc = require('./stats.service');
 const deptTree = require('./dept-tree.service');
+const workSvc = require('./workday.service');
+const W = require('./workday-core');
 const { byCode } = require('./device-code');
 const { REC_SELECT, WS_SELECT, MS_SELECT } = require('./record.service');
 
@@ -84,7 +86,7 @@ async function monthlyTreeXlsx(rootId, month, scopeIds) {
   const ws = wb.addWorksheet('汇总');
   ws.addRow([`急救设备巡检月报（合并）· ${root.name}（含下属科室）· ${month}`]).font = { bold: true, size: 14 };
   ws.mergeCells(1, 1, 1, 7);
-  ws.addRow(['科室', '应巡天数', '已日签天数', '巡检台次', '异常台次', '周签', '月签']).font = { bold: true };
+  ws.addRow(['科室', '应巡天数（不含休息日）', '已日签天数', '巡检台次', '异常台次', '周签', '月签']).font = { bold: true };
   [28, 10, 12, 10, 10, 10, 10].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
   const sum = { due: 0, signed: 0, checked: 0, ng: 0, ws: 0, wt: 0, ms: 0 };
   for (const d of depts) {
@@ -127,23 +129,60 @@ function addMonthSheets(wb, dept, month, prefix) {
     }
   }
   const devices = monthDevices(deptId, month, days[days.length - 1], itemMap);
+  /* 休息日（周末 / 节假日 / 科室安排休息）：列灰底、表头标「休」，不要求日签；有人巡检了照常记 */
+  const info = workSvc.infoOf(deptId, db);
+  const due = W.dueFn(info);
+  const rest = new Set(days.filter(d => !due(d)));
+  const WD = '日一二三四五六';
+  const GREY = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE5E7EB' } };
 
   /* Sheet1 矩阵 */
   const ws = wb.addWorksheet(sheetName(prefix, '巡检记录'));
   ws.addRow([`急救设备巡检月报 · ${dept.name} · ${month}${from > `${month}-01` ? `（${from.slice(5)} 起）` : ''}`]);
   ws.mergeCells(1, 1, 1, 3 + days.length);
   ws.getRow(1).font = { bold: true, size: 14 };
-  const head = ['设备编码', '设备名称', '品类', ...days.map(d => String(+d.slice(8, 10)))];
-  ws.addRow(head).font = { bold: true };
+  const head = ['设备编码', '设备名称', '品类', ...days.map(d => `${+d.slice(8, 10)}\n${WD[W.weekday(d)]}${rest.has(d) ? '\n休' : ''}`)];
+  const hr = ws.addRow(head);
+  hr.font = { bold: true };
+  hr.height = rest.size ? 44 : 30;
   ws.getColumn(1).width = 14; ws.getColumn(2).width = 20; ws.getColumn(3).width = 12;
   for (let i = 0; i < days.length; i++) ws.getColumn(4 + i).width = 3.6;
+  const paint = row => {
+    days.forEach((d, i) => {
+      const c = row.getCell(4 + i);
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      if (rest.has(d)) c.fill = GREY;
+    });
+  };
+  paint(hr);
   for (const dv of devices) {
-    ws.addRow([dv.code, dv.label, dv.cat_name, ...days.map(d => {
+    paint(ws.addRow([dv.code, dv.label, dv.cat_name, ...days.map(d => {
       const it = itemMap.get(`${d}|${dv.id}`);
       return it ? (it.result === 'ok' ? '✓' : '✗') : '';
-    })]);
+    })]));
   }
-  ws.addRow(['日签', '', '', ...days.map(d => { const r = recByDate.get(d); return r && r.sign_at ? '✓' : ''; })]);
+  paint(ws.addRow(['日签', '', '', ...days.map(d => { const r = recByDate.get(d); return r && r.sign_at ? '✓' : rest.has(d) ? '休' : ''; })]));
+  /* 汇总与巡检日说明（与统计页、合并月报的「应巡天数 / 已日签」同一口径：截至今天、只算巡检日） */
+  const c = statsSvc.completion([deptId], month)[0];
+  ws.addRow([]);
+  if (c) {
+    ws.addRow([`应巡 ${c.dueDays} 天（不含休息日，截至今天）　已日签 ${c.signedDays} 天` +
+      `${c.dueDays > c.signedDays ? `　缺 ${c.dueDays - c.signedDays} 天` : ''}　休息日 ${rest.size} 天${c.restSigned ? `（其中 ${c.restSigned} 天有人巡检并签字）` : ''}` +
+      `　周签 ${c.weekSigned}/${c.weekTotal}　${c.monthSigned ? '已月签' : '未月签'}`]);
+  }
+  const modes = [...new Set(days.map(d => W.modeOn(info, d)))];
+  const change = info.modes.find(m => m.from > days[0] && m.from <= days[days.length - 1]);
+  ws.addRow([`巡检日：${modes.includes('workday')
+    ? (modes.length > 1 ? `${change ? change.from.slice(5) + ' 起' : ''}改为工作日；` : '') + '工作日（周一到周五；法定节假日休息、调休上班日巡检），周末不要求日签'
+    : '每天（节假日也要求日签）'}。灰色「休」列为休息日：不要求日签，有人巡检的照常记录。`]);
+  const marks = days.filter(d => info.marks[d]).map(d => {
+    const m = info.marks[d];
+    return `${d.slice(5)} ${m.kind === 'rest' ? '休息' : '上班'}${m.by ? `（${m.by} 安排${m.note ? '：' + m.note : ''}）` : m.note ? `（${m.note}）` : ''}`;
+  });
+  if (marks.length) ws.addRow([`科室单独安排：${marks.join('；')}`]);
+  const cal = modes.includes('workday') ? days.filter(d => info.cal[d] && !info.marks[d] && W.modeOn(info, d) === 'workday')
+    .map(d => `${d.slice(5)} ${info.cal[d].name}${info.cal[d].kind === 'rest' ? '放假' : '调休上班'}`) : [];
+  if (cal.length) ws.addRow([`工作日历：${cal.join('；')}`]);
 
   /* Sheet2 异常清单 */
   const ws2 = wb.addWorksheet(sheetName(prefix, '异常清单'));
@@ -165,7 +204,7 @@ function addMonthSheets(wb, dept, month, prefix) {
     r = ws3.addRow(['日签', d, rec.sign_user_live || rec.sign_name, rec.sign_opinion || '', rec.sign_at, '']).number;
     embedSign(wb, ws3, rec.sign_file_id, r, 5);
   }
-  const reqW = new Set(P.requiredWeeks(month, start));
+  const reqW = new Set(P.requiredWeeks(month, start, due));
   for (const w of db.prepare(`${WS_SELECT} WHERE w.dept_id = ? AND w.week_start LIKE ? || '-%' ORDER BY w.week_start`).all(deptId, month).filter(x => reqW.has(x.week_start))) {
     r = ws3.addRow(['周签', `${w.week_start} 起`, w.member_live != null ? w.member_live : w.sign_name, w.sign_opinion || '', w.sign_at, '']).number;
     embedSign(wb, ws3, w.sign_file_id, r, 5);

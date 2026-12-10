@@ -3,6 +3,7 @@ const { getDb } = require('../db/connection');
 const { E } = require('../plugins/error');
 const P = require('./period.service');
 const startSvc = require('./start.service');
+const workSvc = require('./workday.service');
 const fileSvc = require('./file.service');
 const { devLabel } = require('./device-code');
 
@@ -247,7 +248,7 @@ function deptWeekState(deptId, week, today) {
     return { date: r.date, sign: !!r.sign_at, checks };
   });
   const ws = db.prepare(`${WS_SELECT} WHERE w.dept_id = ? AND w.week_start = ?`).get(deptId, week) || null;
-  return P.weekState({ week, today, recs, ws });
+  return P.weekState({ week, today, recs, ws, due: workSvc.dueOf(deptId, db) });
 }
 
 function signWeek(user, deptId, week, body) {
@@ -260,20 +261,21 @@ function signWeek(user, deptId, week, body) {
   if (week > today) throw E.early('这一周还没开始，不能提前签字');
   const st = deptWeekState(deptId, week, today);
   if (st.locked) throw E.locked('本周已签字');
+  if (st.noDue) throw E.notReady('这一周全部是休息日（周末 / 节假日 / 科室安排休息），不用周签');
   if (st.missDue.length) {
-    throw E.notReady(`本周还有 ${st.missDue.length} 天没有日签（${st.missDue.map(d => d.slice(5)).join('、')}），补签后才能周签`);
+    throw E.notReady(`本周还有 ${st.missDue.length} 个巡检日没有日签（${st.missDue.map(d => d.slice(5)).join('、')}），补签后才能周签`);
   }
   if (st.future.length) {
-    throw E.early(`本周还没结束（还有 ${st.future.length} 天未到），7 天日签全部完成后才能周签`);
+    throw E.early(`本周还有 ${st.future.length} 个巡检日没到（${st.future.map(d => d.slice(5)).join('、')}），这周的巡检日全部日签后才能周签`);
   }
-  if (!st.ready) throw E.notReady('本周日签未全部完成');
+  if (!st.ready) throw E.notReady('本周巡检日的日签未全部完成');
   const f = fileSvc.saveSignature(body.dataUrl);
   const at = P.stamp();
   const id = db.prepare(`INSERT INTO week_signs (dept_id, week_start, sign_name, sign_title, sign_opinion,
     sign_file_id, stat_checked, stat_ng, stat_days, signed_by, sign_member_id, sign_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(deptId, week, member.name, member.title || '', String(body.opinion || ''),
-      f.id, st.checked, st.ng, st.signed.length, user.id, member.id, at).lastInsertRowid;
+      f.id, st.checked, st.ng, st.signedAll.length, user.id, member.id, at).lastInsertRowid;
   return weekSignJson(db.prepare(`${WS_SELECT} WHERE w.id = ?`).get(id));
 }
 
@@ -314,7 +316,7 @@ function deptMonthState(deptId, month, today) {
   /* 起算日（巡检起算日、科室建立日取晚的）以前的周不要求周签 */
   const dept = db.prepare('SELECT * FROM depts WHERE id = ?').get(deptId);
   const start = dept ? startSvc.deptStart(dept) : null;
-  return P.monthState({ month, today, weekSignWeeks, recs, ms, start });
+  return P.monthState({ month, today, weekSignWeeks, recs, ms, start, due: workSvc.dueOf(deptId, db) });
 }
 
 function signMonth(user, deptId, month, body) {

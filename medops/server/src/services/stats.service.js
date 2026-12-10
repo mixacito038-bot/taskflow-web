@@ -4,6 +4,8 @@ const P = require('./period.service');
 const { SQL_ORDER } = require('./device-code');
 const recSvc = require('./record.service');
 const startSvc = require('./start.service');
+const workSvc = require('./workday.service');
+const W = require('./workday-core');
 
 /* 数据范围：deptIds=null 表示全院。
    month 给定时（按月的统计），全院范围除了启用中的科室，还要带上「该月有巡检记录」的停用科室——
@@ -35,13 +37,16 @@ function unsigned(deptIds) {
   const depts = scopedDepts(deptIds).filter(d => d.status === 'on');
   const days = [], weeks = [], months = [];
   const curWeek = P.wkOf(t);
+  const info = workSvc.infos(depts.map(d => d.id));
   for (const d of depts) {
     const start = deptStart(d);
-    // 日：最近 7 天、且在科室起算日之后；没有在用设备的科室无事可做，不提醒
+    const due = W.dueFn(info.get(d.id));
+    // 日：最近 7 天、且在科室起算日之后、是巡检日（休息日不提醒）；没有在用设备的科室无事可做，不提醒
     if (inUseCount(d.id) > 0) {
       for (let i = 1; i <= 7; i++) {
         const date = P.addDay(t, -i);
         if (date < start) break;
+        if (!due(date)) continue;
         const r = db.prepare('SELECT sign_at FROM records WHERE dept_id = ? AND date = ?').get(d.id, date);
         if (!r || !r.sign_at) days.push({ deptId: String(d.id), date });
       }
@@ -55,7 +60,8 @@ function unsigned(deptIds) {
       if (w < P.wkOf(start)) w = P.wkOf(start);   // 起算日以前的周不提醒
       const signed = new Set(db.prepare('SELECT week_start FROM week_signs WHERE dept_id = ?').all(d.id).map(r => r.week_start));
       while (w < curWeek) {
-        if (!signed.has(w)) weeks.push({ deptId: String(d.id), week: w });
+        // 整周都是休息日（如春节）的周不用周签，不提醒
+        if (!signed.has(w) && P.wkDays(w).some(due)) weeks.push({ deptId: String(d.id), week: w });
         w = P.addDay(w, 7);
       }
       /* 月：最后一周已经结束（可以月签了）、覆盖范围内有巡检记录、却还没月签的月。
@@ -89,16 +95,20 @@ function completion(deptIds, month, deptId) {
   /* 应巡天数：该月内、科室起算日（含巡检起算日）之后、≤今天 的天数（按科室分别算：月中新建的科室不该按整月算缺签） */
   const monthEnd = (() => { const d = P.D(`${month}-01`); d.setMonth(d.getMonth() + 1); d.setDate(0); return P.fmt(d); })();
   const g = startSvc.inspectStart();
+  const info = workSvc.infos(depts.map(d => d.id));
   return depts.map(d => {
     let start = startSvc.deptStart(d, g);
     // 整个月都在巡检起算日以前（看以前的月份）：按科室自己的起算日照实统计，不把以前签的天数抹成 0
     if (start > P.monthSpan(month).to) start = startSvc.ownStart(d);
     const from = start > `${month}-01` ? start : `${month}-01`, to = monthEnd < t ? monthEnd : t;
-    const dueDays = from > to ? 0 : Math.round((P.D(to) - P.D(from)) / 864e5) + 1;
-    const wks = P.requiredWeeks(month, start);
+    /* 应巡天数只算巡检日（休息日不算）；已日签也只算巡检日，休息日有人巡检签了的另算 restSigned */
+    const due = W.dueFn(info.get(d.id));
+    const dueDays = P.countDue(from, to, due);
+    const wks = P.requiredWeeks(month, start, due);
     // 起算日以前的记录当作系统还没启用，不计入（看以前的月份时 start 已换回科室自己的起算日，照实统计）
     const rows = db.prepare("SELECT * FROM records WHERE dept_id = ? AND date LIKE ? || '-%' AND date >= ?").all(d.id, month, start);
-    const signedDays = rows.filter(r => r.sign_at).length;
+    const signedDays = rows.filter(r => r.sign_at && due(r.date)).length;
+    const restSigned = rows.filter(r => r.sign_at && !due(r.date)).length;
     let checked = 0, ng = 0;
     if (rows.length) {
       const qs = rows.map(() => '?').join(',');
@@ -111,8 +121,8 @@ function completion(deptIds, month, deptId) {
     const monthSigned = !!db.prepare('SELECT 1 FROM month_signs WHERE dept_id = ? AND month = ?').get(d.id, month);
     return {
       deptId: String(d.id), deptName: d.name, deptStatus: d.status, parentId: d.parent_id != null ? String(d.parent_id) : "",
-      dueDays, signedDays, checked, ng,
-      weekSigned, weekTotal: wks.length, monthSigned
+      dueDays, signedDays, restSigned, checked, ng,
+      weekSigned, weekTotal: wks.length, monthSigned, workMode: W.modeOn(info.get(d.id), t)
     };
   });
 }
@@ -241,28 +251,31 @@ function monthStates(deptIds, months) {
   const ms = new Map(recSvc.listMonthSigns({ deptIds: ids })
     .filter(x => want.has(x.month)).map(x => [`${x.deptId}|${x.month}`, x]));
   const out = [];
+  const info = workSvc.infos(ids);
   for (const { m, all, sp } of per) {
     const last = sp.to < t ? sp.to : t;
     for (const d of depts) {
-      /* 起算日以前的周不要求、不算应巡天数（与手机端 monthState 同一规则） */
+      /* 起算日以前的周不要求、不算应巡天数；休息日不算应巡天数、整周休息的周不要求（与手机端 monthState 同一规则） */
       const start = starts.get(d.id);
-      const wks = P.requiredWeeks(m, start);
+      const due = W.dueFn(info.get(d.id));
+      const wks = P.requiredWeeks(m, start, due);
       const cs = start <= sp.to ? start : null;   // 整个月都在起算日以前：照实统计（同手机端）
-      const esp = { from: wks[0], to: sp.to };   // 起算日以前的周当作系统还没启用：范围从要求的第一周算
+      const esp = { from: P.firstWeek(m, start, due), to: sp.to };   // 起算日以前的周当作系统还没启用：范围从要求的第一周算
       const from = cs && cs > esp.from ? cs : esp.from;
-      const dueDays = last < from ? 0 : Math.round((P.D(last) - P.D(from)) / 864e5) + 1;
+      const dueDays = P.countDue(from, last, due);
       const openWeeks = wks.filter(w => P.addDay(w, 6) > t);
       const miss = wks.filter(w => !ws.has(`${d.id}|${w}`));
-      let checked = 0, ng = 0, dsign = 0;
+      let checked = 0, ng = 0, dsign = 0, rsign = 0;
       for (const r of days.get(d.id) || []) {
         if (r.date < esp.from || r.date > esp.to) continue;
-        checked += r.checked; ng += r.ng; if (r.signed && (!cs || r.date >= cs)) dsign++;
+        checked += r.checked; ng += r.ng;
+        if (r.signed && (!cs || r.date >= cs)) { if (due(r.date)) dsign++; else rsign++; }
       }
       const msj = ms.get(`${d.id}|${m}`) || null;
       out.push({
         deptId: String(d.id), month: m, weeks: wks, allWeeks: all, start, signedWeeks: wks.length - miss.length,
         miss, missDue: miss.filter(w => P.addDay(w, 6) <= t), openWeeks,
-        checked, ng, dsign, dueDays, span: esp, ms: msj,
+        checked, ng, dsign, rsign, dueDays, span: esp, ms: msj,
         started: m <= P.moOf(t), ended: sp.to < t,
         ready: wks.length > 0 && miss.length === 0, locked: !!msj
       });

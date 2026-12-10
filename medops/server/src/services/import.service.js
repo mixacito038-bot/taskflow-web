@@ -9,6 +9,7 @@ const fs = require('fs');
 const fileSvc = require('./file.service');
 const P = require('./period.service');
 const startSvc = require('./start.service');
+const workSvc = require('./workday.service');
 const { normDeviceStatus, onOff, STATUS_TEXT } = require('./device-status');
 const DC = require('./device-code');
 
@@ -639,7 +640,7 @@ function importLegacy(data, { dryRun = false } = {}) {
       const days = P.wkDays(x.week);
       const signed = new Set(db.prepare(`SELECT date FROM records WHERE dept_id = ? AND date >= ? AND date <= ?
         AND sign_at IS NOT NULL`).all(x.deptId, days[0], days[6]).map(r => r.date));
-      const miss = days.filter(d => !signed.has(d));
+      const miss = days.filter(workSvc.dueOf(x.deptId, db)).filter(d => !signed.has(d));   // 休息日不要求
       if (miss.length) {
         warn(x.where, `这一周有 ${miss.length} 天没有日签（${miss.map(d => d.slice(5)).join('、')}），按规则还不能周签。`
           + '已照原样导入；要更正：后台「周签 / 月签」里作废这个周签，补齐日签后重新周签');
@@ -648,7 +649,7 @@ function importLegacy(data, { dryRun = false } = {}) {
     for (const x of months) {
       const signedW = new Set(db.prepare('SELECT week_start FROM week_signs WHERE dept_id = ?').all(x.deptId).map(r => r.week_start));
       const dept = db.prepare('SELECT * FROM depts WHERE id = ?').get(x.deptId);
-      const miss = P.requiredWeeks(x.month, dept ? startSvc.deptStart(dept) : null).filter(w => !signedW.has(w));
+      const miss = P.requiredWeeks(x.month, dept ? startSvc.deptStart(dept) : null, workSvc.dueOf(x.deptId, db)).filter(w => !signedW.has(w));
       if (miss.length) {
         warn(x.where, `这个月有 ${miss.length} 周没有周签（${miss.map(w => w.slice(5) + ' 起').join('、')}），按规则还不能月签。`
           + '已照原样导入；要更正：作废这个月签，补齐周签后重新月签');
@@ -678,10 +679,10 @@ function weekStat(db, deptId, week, stat) {
 }
 function monthStat(db, deptId, month, stat) {
   if (stat && typeof stat === 'object') return { checked: num(stat.checked), ng: num(stat.ng), weeks: num(stat.weeks) };
+  /* 和正常月签一样：stat_weeks = 这个月要求周签的周数（起算日以前、整周休息的周不算） */
   const span = P.monthSpan(month);
-  const wks = P.wksOfMonth(month);
-  const weeks = db.prepare(`SELECT COUNT(*) AS c FROM week_signs WHERE dept_id = ? AND week_start IN (${wks.map(() => '?').join(',')})`)
-    .get(deptId, ...wks).c;
+  const dept = db.prepare('SELECT * FROM depts WHERE id = ?').get(deptId);
+  const weeks = P.requiredWeeks(month, dept ? startSvc.deptStart(dept) : null, workSvc.dueOf(deptId, db)).length;
   return { ...itemStats(db, deptId, span.from, span.to), weeks };
 }
 

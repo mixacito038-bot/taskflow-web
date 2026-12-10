@@ -129,7 +129,7 @@ test('月签：没设起算日时要 M 的全部周；起算日设到倒数第�
   assert.equal(res.status, 200);
   const ExcelJS = require('exceljs');
   const wb = new ExcelJS.Workbook(); await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
-  const head = wb.worksheets[0].getRow(2).values.slice(4).map(String);
+  const head = wb.worksheets[0].getRow(2).values.slice(4).map(v => String(v).split('\n')[0]);   // 表头是「日期\n星期」
   const days = P.wkDays(wks[wks.length - 2]).concat(P.wkDays(wks[wks.length - 1])).filter(d => d.startsWith(M));
   assert.deepEqual(head, days.map(d => String(+d.slice(8))), '月报的日期列从起算日开始');
   assert.match(String(wb.worksheets[0].getRow(1).values[1]), /起）$/);

@@ -1,7 +1,7 @@
 'use strict';
 /* 数据体检：找出不符合规则的存量数据（多半是旧版本留下的）。只读，不改任何数据。
    用法（服务器上）：cd /opt/medops/deploy/tencent && bash manage.sh 体检
-   ① 签字：周签要求那一周 7 天都已日签；月签要求周一在该月的各周都已周签（起算日以前的周不要求）。
+   ① 签字：周签要求那一周的巡检日都已日签（休息日不要求，见巡检日规则）；月签要求周一在该月的各周都已周签（起算日以前的周不要求）。
       发现问题后，在管理后台「周签 / 月签」里按「先作废月签、再作废周签」的顺序作废，再按正常流程补签。
    ② 设备：状态必须是 在用 / 维修中 / 已停用 / 已报废 之一。别的值（旧数据导入留下的）
       手机端巡检清单不显示、有效期不提醒；升级时常见写法（如 active）已自动改好，剩下的要人工选。
@@ -10,6 +10,7 @@ const cfg = require('../config');
 const { initDb } = require('../db/connection');
 const P = require('../services/period.service');
 const startSvc = require('../services/start.service');
+const workSvc = require('../services/workday.service');
 const { devLabel } = require('../services/device-code');
 
 const db = initDb(cfg.dataDir);
@@ -17,22 +18,25 @@ const name = id => (db.prepare('SELECT name FROM depts WHERE id = ?').get(id) ||
 const short = d => d.slice(5);
 let n = 0;
 
+/* 巡检日规则（休息日不要求日签，见 workday-core）：每个科室取一次 */
+const dues = new Map();
+const dueOf = id => { if (!dues.has(id)) dues.set(id, workSvc.dueOf(id, db)); return dues.get(id); };
 for (const w of db.prepare('SELECT * FROM week_signs ORDER BY week_start, dept_id').all()) {
   const days = P.wkDays(w.week_start);
   const signed = new Set(db.prepare(`SELECT date FROM records WHERE dept_id = ? AND date >= ? AND date <= ?
     AND sign_at IS NOT NULL`).all(w.dept_id, days[0], days[6]).map(r => r.date));
-  const miss = days.filter(d => !signed.has(d));
+  const miss = days.filter(dueOf(w.dept_id)).filter(d => !signed.has(d));
   if (!miss.length) continue;
   n++;
   console.log(`✗ 周签 · ${name(w.dept_id)} · ${w.week_start} 起的一周（${w.sign_name}，${w.sign_at} 签）`);
-  console.log(`    这一周有 ${miss.length} 天没有日签：${miss.map(short).join('、')}`);
+  console.log(`    这一周有 ${miss.length} 个巡检日没有日签：${miss.map(short).join('、')}`);
 }
 
 for (const m of db.prepare('SELECT * FROM month_signs ORDER BY month, dept_id').all()) {
   const signed = new Set(db.prepare('SELECT week_start FROM week_signs WHERE dept_id = ?').all(m.dept_id).map(r => r.week_start));
   // 起算日（巡检起算日、科室建立日取晚的）以前的周不要求，与月签时的判定同一规则
   const dept = db.prepare('SELECT * FROM depts WHERE id = ?').get(m.dept_id);
-  const miss = P.requiredWeeks(m.month, dept ? startSvc.deptStart(dept) : null).filter(w => !signed.has(w));
+  const miss = P.requiredWeeks(m.month, dept ? startSvc.deptStart(dept) : null, dueOf(m.dept_id)).filter(w => !signed.has(w));
   if (!miss.length) continue;
   n++;
   console.log(`✗ 月签 · ${name(m.dept_id)} · ${m.month}（${m.sign_name}，${m.sign_at} 签）`);

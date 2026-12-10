@@ -38,11 +38,20 @@ const monthSpan = m => { const w = wksOfMonth(m); return { from: w[0], to: addDa
 /* 月签要求的周：归属该月、且在起算日 start 所在周及以后的周（start 取科室起算日，见 start.service）。
    起算日以前的周不要求（设备早就录了、从起算日才真正开始巡检）；没有 start 或整个月都在起算日以前的
    （例如补签以前的月份），仍按原规则要求全部周。H5 requiredWeeks 同一规则。 */
-const requiredWeeks = (m, start) => {
+const requiredWeeks = (m, start, due) => {
   const wks = wksOfMonth(m);
-  if (!start) return wks;
-  const req = wks.filter(w => addDay(w, 6) >= start);
-  return req.length ? req : wks;
+  let req = start ? wks.filter(w => addDay(w, 6) >= start) : wks;
+  if (!req.length) req = wks;
+  /* due(date)：这一天要不要日签（巡检日规则，见 workday-core）。一整周都是休息日（如春节）的周不要求周签 */
+  return due ? req.filter(w => wkDays(w).some(due)) : req;
+};
+/* [from, to] 之间要求日签的天数（due 省略 = 每天都要求 = 日历天数） */
+const countDue = (from, to, due) => {
+  if (!from || !to || from > to) return 0;
+  if (!due) return Math.round((D(to) - D(from)) / 864e5) + 1;
+  let n = 0;
+  for (let d = from; d <= to; d = addDay(d, 1)) if (due(d)) n++;
+  return n;
 };
 
 /* ---------- 业务时钟：只按 Asia/Shanghai 计算，不依赖进程 TZ ---------- */
@@ -74,23 +83,29 @@ const shDayEndIso = d => new Date(Date.parse(`${d}T00:00:00+08:00`) + 864e5 - 1)
 /* 日签是否完成 */
 function dayDone(rec) { return !!(rec && rec.sign); }
 
-/* 某周状态。周签前提：该周「周一到周日 7 天」全部完成日签。
+/* 某周状态。周签前提：该周的「巡检日」全部完成日签（due 省略 = 周一到周日 7 天都是巡检日，同以前）。
+   休息日（周末 / 节假日 / 科室安排休息）不要求：可以照常录、签（signedAll 里有），不签也不算缺。
    ⚠ 旧版只检查「今天及以前」的天：周一日签完当天就能签本周，违反「不可提前签」。
-   未来的日期不能日签，所以 7 天齐了最早也是周日——不需要再单独判断"周是否结束"。
+   未来的巡检日不能日签，所以巡检日齐了最早也是最后一个巡检日当天（周末休息的科室：周五）。
+   一整周都是休息日（如春节）：noDue，不用周签（也不能签）。
    recs: [{date, sign, checks}]（该科室该周范围内记录）；ws: 已存在的周签或 null
-   返回里区分两种"没齐"：missDue = 已经到了却没日签（可以补签）；future = 还没到的天。 */
-function weekState({ week, today: t, recs, ws }) {
+   返回里区分两种"没齐"：missDue = 已经到了却没日签（可以补签）；future = 还没到的巡检日。 */
+function weekState({ week, today: t, recs, ws, due }) {
+  const isDue = due || (() => true);
   const days = wkDays(week);
   const map = new Map(recs.map(r => [r.date, r]));
-  const signed = days.filter(d => { const r = map.get(d); return r && r.sign; });
-  const miss = days.filter(d => !signed.includes(d));
-  const future = days.filter(d => d > t);
+  const signedAll = days.filter(d => { const r = map.get(d); return r && r.sign; });
+  const dueDays = days.filter(isDue);
+  const rest = days.filter(d => !isDue(d));
+  const signed = dueDays.filter(d => signedAll.includes(d));
+  const miss = dueDays.filter(d => !signed.includes(d));
+  const future = dueDays.filter(d => d > t);
   const missDue = miss.filter(d => d <= t);
   let checked = 0, ng = 0;
   recs.forEach(r => { const v = Object.values(r.checks || {}); checked += v.length; ng += v.filter(x => x === 'ng').length; });
-  return { week, days, signed, miss, missDue, future, checked, ng, ws,
-    started: week <= t, ended: addDay(week, 6) < t,
-    ready: miss.length === 0, locked: !!ws };
+  return { week, days, due: dueDays, rest, signed, signedAll, miss, missDue, future, checked, ng, ws,
+    started: week <= t, ended: addDay(week, 6) < t, noDue: dueDays.length === 0,
+    ready: dueDays.length > 0 && miss.length === 0, locked: !!ws };
 }
 
 /* 某月状态。月签前提：归属该月的「全部」周都已周签（周按周一所在月份归属）。
@@ -102,24 +117,31 @@ function weekState({ week, today: t, recs, ws }) {
          （8 月：5 个周签合计 35 天的台次，月签只算了 8/1–8/31 的 31 天）。
    openWeeks = 周日还没到的周（本月还没结束）；missDue = 已经可以签却没周签的周。
    start：科室起算日（含巡检起算日），只要求 requiredWeeks(month, start)；weeks = 要求的周，allWeeks = 该月全部周。 */
-function monthState({ month, today: t, weekSignWeeks, recs, ms, start = null }) {
-  const wks = requiredWeeks(month, start);
+function monthState({ month, today: t, weekSignWeeks, recs, ms, start = null, due = null }) {
+  const isDue = due || (() => true);
+  const wks = requiredWeeks(month, start, due);
   // 整个月都在起算日以前（看以前的月份）：照实统计，不按起算日把以前签的天数抹成 0
   const cs = start && start <= monthSpan(month).to ? start : null;
   const signs = weekSignWeeks.filter(w => wks.includes(w));
   const miss = wks.filter(w => !signs.includes(w));
   const openWeeks = wks.filter(w => addDay(w, 6) > t);
   const missDue = miss.filter(w => addDay(w, 6) <= t);
-  let checked = 0, ng = 0, dsign = 0;
-  // 起算日以前的周当作系统还没启用：台次、异常、日签天数都只算要求的周（从 wks[0] 起）
-  recs.filter(r => r.date >= wks[0]).forEach(r => { const v = Object.values(r.checks || {}); checked += v.length;
-    ng += v.filter(x => x === 'ng').length; if (r.sign && (!cs || r.date >= cs)) dsign++; });
-  return { month, weeks: wks, allWeeks: wksOfMonth(month), signedWeeks: signs.length, miss, missDue, openWeeks, checked, ng, dsign, ms,
+  let checked = 0, ng = 0, dsign = 0, rsign = 0;
+  // 起算日以前的周当作系统还没启用：台次、异常、日签天数都只算要求的周（从 first 起）
+  const first = firstWeek(month, start, due);
+  recs.filter(r => r.date >= first).forEach(r => { const v = Object.values(r.checks || {}); checked += v.length;
+    ng += v.filter(x => x === 'ng').length;
+    if (r.sign && (!cs || r.date >= cs)) { if (isDue(r.date)) dsign++; else rsign++; } });
+  return { month, weeks: wks, allWeeks: wksOfMonth(month), signedWeeks: signs.length, miss, missDue, openWeeks, checked, ng, dsign, rsign, ms,
     started: month <= moOf(t), ended: month < moOf(t),
     ready: wks.length > 0 && miss.length === 0, locked: !!ms };
 }
+/* 统计范围从哪周起：要求的第一周（起算日以前的周不算）；整月都是休息周时退回起算日规则下的第一周 */
+function firstWeek(month, start, due) {
+  return requiredWeeks(month, start, due)[0] || requiredWeeks(month, start)[0];
+}
 
 module.exports = {
-  pad, D, fmt, addDay, wkOf, wkDays, moOf, wksOfMonth, prevMonth, isMonth, signMonthOf, monthSpan, requiredWeeks,
+  pad, D, fmt, addDay, wkOf, wkDays, moOf, wksOfMonth, prevMonth, isMonth, signMonthOf, monthSpan, requiredWeeks, countDue, firstWeek,
   shNow, today, stamp, shDateOf, shDayStartIso, shDayEndIso, dayDone, weekState, monthState
 };

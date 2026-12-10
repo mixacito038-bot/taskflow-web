@@ -25,6 +25,7 @@ const ACTION_MAP = {
   import_legacy: ['导入', '历史数据导入'], export_monthly: ['导出', '导出月报'], export_ng: ['导出', '导出异常清单'],
   export_oplog: ['导出', '导出操作日志'], data_reset: ['系统', '清空数据'], ams_restore: ['系统', '资产盘点数据还原'], ams_tidy: ['系统', '资产盘点数据整理'], cert_update: ['系统', '更换 HTTPS 证书'],
   setting_inspect_start: ['系统', '修改巡检起算日'],
+  dept_schedule: ['科室', '修改巡检日'], day_mark: ['科室', '安排休息日 / 上班日'], work_calendar: ['系统', '修改工作日历'],
 };
 const FAIL_ACTIONS = new Set(['login_fail', 'refresh_replay', 'refresh_device_mismatch']);
 
