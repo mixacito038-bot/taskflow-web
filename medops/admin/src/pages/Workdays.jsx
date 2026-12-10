@@ -179,6 +179,61 @@ function DeptPlan({ depts, filterDepts, today }) {
   )
 }
 
+/* 国务院办公厅关于 2027 年部分节假日安排的通知（国办发明电〔2026〕10 号，2026-11-05）：
+   只是预填，设备科对照通知核对后点保存才写入 */
+const PRESET_2027 = [
+  { name: '元旦', kind: 'rest', from: '2027-01-01', to: '2027-01-03' },
+  { name: '春节', kind: 'work', from: '2027-01-31', to: '2027-01-31' },
+  { name: '春节', kind: 'rest', from: '2027-02-05', to: '2027-02-13' },
+  { name: '春节', kind: 'work', from: '2027-02-14', to: '2027-02-14' },
+  { name: '清明节', kind: 'rest', from: '2027-04-03', to: '2027-04-05' },
+  { name: '劳动节', kind: 'rest', from: '2027-05-01', to: '2027-05-05' },
+  { name: '劳动节', kind: 'work', from: '2027-05-08', to: '2027-05-08' },
+  { name: '端午节', kind: 'rest', from: '2027-06-09', to: '2027-06-09' },
+  { name: '中秋节', kind: 'rest', from: '2027-09-15', to: '2027-09-15' },
+  { name: '国庆节', kind: 'work', from: '2027-09-26', to: '2027-09-26' },
+  { name: '国庆节', kind: 'rest', from: '2027-10-01', to: '2027-10-07' },
+  { name: '国庆节', kind: 'work', from: '2027-10-09', to: '2027-10-09' }
+]
+const wdOf = s => '周' + WD[(D(s).getDay() + 6) % 7]
+
+function PresetModal({ open, onClose, onSave }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  if (!open) return null
+  async function save() {
+    setBusy(true); setErr(null)
+    try { await onSave(PRESET_2027); onClose() } catch (e) { setErr(e) } finally { setBusy(false) }
+  }
+  return (
+    <Modal open title="填入 2027 年放假安排" onClose={onClose}>
+      <ErrorTip error={err} className="mb-3" />
+      <p className="mb-3 text-sm leading-relaxed text-slate-600">
+        依据《国务院办公厅关于 2027 年部分节假日安排的通知》（国办发明电〔2026〕10 号）。
+        <b>请对照通知核对一遍</b>，无误再点保存；以后发现不对可以在列表里删掉重录。
+      </p>
+      <div className="max-h-[50vh] overflow-y-auto rounded-lg border border-slate-200">
+        <table className="tbl">
+          <thead><tr><th>名称</th><th>日期</th><th>类型</th></tr></thead>
+          <tbody>
+            {PRESET_2027.map(p => (
+              <tr key={p.from}>
+                <td>{p.name}</td>
+                <td className="tabular-nums">{p.from.slice(5)}（{wdOf(p.from)}）{p.to !== p.from ? ` 至 ${p.to.slice(5)}（${wdOf(p.to)}）` : ''}</td>
+                <td>{p.kind === 'rest' ? <Badge color="slate">放假</Badge> : <Badge color="amber">调休上班</Badge>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-4 flex justify-end gap-2">
+        <button type="button" className="btn-ghost" onClick={onClose}>取消</button>
+        <button className="btn-primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '核对无误，全部保存'}</button>
+      </div>
+    </Modal>
+  )
+}
+
 /* 全院工作日历：按名称 + 连续日期合并成一段显示 */
 function groupCal(list) {
   const out = []
@@ -196,6 +251,7 @@ function WorkCalendar() {
   const [form, setForm] = useState({ name: '', kind: 'rest', from: '', to: '' })
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const [preset, setPreset] = useState(false)
   const canEdit = isEquip()
   const load = () => api('/admin/work-calendar').then(r => setList(asList(r))).catch(setErr)
   useEffect(() => { load() }, [])
@@ -207,6 +263,17 @@ function WorkCalendar() {
       setList(asList(r.list)); setNotice(msg)
       return true
     } catch (e) { setErr(e); return false } finally { setBusy(false) }
+  }
+  /* 预填的一批：逐段保存（同一段重复保存只是覆盖），中途出错停下并报是哪一段 */
+  async function savePreset(items) {
+    setErr(null); setNotice('')
+    let r = null
+    for (const it of items) {
+      try { r = await api('/admin/work-calendar', { method: 'PUT', body: it }) }
+      catch (e) { load(); throw new Error(`「${it.name} ${it.from}」保存失败：${e.message}（前面的已保存）`) }
+    }
+    if (r) setList(asList(r.list))
+    setNotice(`已保存 2027 年放假安排 ${items.length} 段`)
   }
   async function add(e) {
     e.preventDefault()
@@ -221,6 +288,13 @@ function WorkCalendar() {
       </p>
       <ErrorTip error={err} className="mb-3" />
       {notice && <div className="mb-3 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-700">{notice}</div>}
+      {canEdit && !(list || []).some(c => c.date.startsWith('2027-')) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary-light px-3 py-2 text-sm">
+          <span>2027 年的放假安排国务院已发布（国办发明电〔2026〕10 号），可以一键填入，核对后保存。</span>
+          <button type="button" className="btn-primary !py-1 text-xs" onClick={() => setPreset(true)}>填入 2027 年放假安排</button>
+        </div>
+      )}
+      <PresetModal open={preset} onClose={() => setPreset(false)} onSave={savePreset} />
       {canEdit && (
         <form onSubmit={add} className="card mb-4 grid gap-3 p-4 sm:grid-cols-5 sm:items-end">
           <Field label="名称" required><input className="inp" placeholder="如：春节" value={form.name} maxLength={20} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} required /></Field>
