@@ -34,7 +34,9 @@ has()  { command -v "$1" >/dev/null 2>&1; }
 cnt()  { local n; n=$(grep -c "$@" 2>/dev/null); echo "${n:-0}"; }   # 行数；没匹配 / 文件不在都给 0
 TO=""; has timeout && TO="timeout 90"
 # 巡检系统自己的 docker compose（只读命令：ps / logs / exec 查询 / stats）
-dc()   { [ -d "${DEPLOY}" ] && has docker && (cd "${DEPLOY}" && ${TO} docker compose "$@"); }
+# 输入一律接 /dev/null：timeout 把 docker 放在后台进程组里跑，docker compose exec 一读终端就会被系统暂停（SIGTTIN），
+# 整个体检卡住，最多等到 90 秒超时（2026-12-10 线上就卡在「数据体检」那一步）
+dc()   { [ -d "${DEPLOY}" ] && has docker && (cd "${DEPLOY}" && ${TO} docker compose "$@" < /dev/null); }
 # 在后端容器里跑一段只读的 node（容器里 DATA_DIR=/data）
 innode() { dc exec -T api node -e "$1" 2>/dev/null; }
 # 把容器里输出的 「OK|… / WARN|… / BAD|… / 其他」 行转成 ✓ / ! / ✗ / 普通说明
