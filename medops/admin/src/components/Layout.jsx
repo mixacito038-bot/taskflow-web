@@ -23,7 +23,8 @@ const NAV = [
     items: [
       { to: '/depts', label: '科室管理', icon: '▦', equipOnly: true },
       { to: '/devices', label: '设备台账', icon: '✚' },
-      { to: '/members', label: '签字人名单', icon: '☰' }
+      { to: '/members', label: '签字人名单', icon: '☰' },
+      { to: '/workdays', label: '休息日安排', icon: '☾' }
     ]
   },
   {

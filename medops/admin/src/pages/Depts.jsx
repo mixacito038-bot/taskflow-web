@@ -5,7 +5,8 @@ import { asList, nz } from '../utils'
 import { Badge, Empty, ErrorTip, Field, Modal, Spinner } from '../components/ui'
 import { usePaged } from '../components/Pager'
 import XlsxImportModal from '../components/XlsxImportModal'
-import { treeOrder, subtreeIds, deptOptLabel } from '../hooks'
+import { treeOrder, subtreeIds, deptOptLabel, useServerTime } from '../hooks'
+import { ScheduleModal, MODE_TEXT } from './Workdays'
 
 function DeptModal({ open, onClose, editing, all, onSaved }) {
   const isNew = !editing?.id
@@ -126,6 +127,8 @@ export default function Depts() {
   const [batchResult, setBatchResult] = useState(null)
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sched, setSched] = useState(null)
+  const time = useServerTime()
 
   function load() {
     api('/admin/depts')
@@ -246,7 +249,7 @@ export default function Depts() {
                   <input type="checkbox" aria-label="全选这一页" checked={allOn} onChange={toggleAll}
                     ref={el => { if (el) el.indeterminate = someOn && !allOn }} />
                 </th>
-                <th>排序</th><th>科室名称</th><th>编码</th><th>状态</th><th className="text-right">操作</th>
+                <th>排序</th><th>科室名称</th><th>编码</th><th title="哪些天要求日签">巡检日</th><th>状态</th><th className="text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -259,6 +262,11 @@ export default function Depts() {
                     {tree.some(x => x.parentId === d.id) && <span className="ml-2 text-xs font-normal text-slate-500">下属 {tree.filter(x => x.parentId === d.id).length} 个</span>}
                   </td>
                   <td className="font-mono text-slate-500">{d.code || '—'}</td>
+                  <td className="whitespace-nowrap">
+                    <span className={d.workMode === 'workday' ? 'text-amber-700' : ''}>{MODE_TEXT[d.workMode] || '每天'}</span>
+                    {d.workNext && <span className="ml-1 text-xs text-slate-500">（{d.workNext.from} 起{MODE_TEXT[d.workNext.mode]}）</span>}
+                    <button className="ml-1.5 text-xs text-primary hover:underline" onClick={() => setSched(d)}>修改</button>
+                  </td>
                   <td>{d.status === 'on' ? <Badge color="green">启用</Badge> : <Badge color="red">已停用</Badge>}</td>
                   <td className="whitespace-nowrap text-right">
                     <button className="btn-ghost !px-2.5 !py-1 text-xs mr-1.5" onClick={() => setModal({ parentId: d.id })} title="在这个科室下面建一个下属科室">+ 下属</button>
@@ -273,6 +281,8 @@ export default function Depts() {
         {list && shown.length > 0 && <div className="border-t border-slate-100">{pager}</div>}
       </div>
 
+      <ScheduleModal open={!!sched} dept={sched} today={time?.date} onClose={() => setSched(null)}
+        onSaved={() => { setNotice(`已修改「${sched.name}」的巡检日`); load() }} />
       <DeptModal open={modal !== null} editing={modal} all={tree} onClose={() => setModal(null)} onSaved={load} />
       <XlsxImportModal open={importOpen} onClose={() => setImportOpen(false)} onDone={load}
         title="批量导入科室（xlsx）" uploadPath="/admin/depts/import"

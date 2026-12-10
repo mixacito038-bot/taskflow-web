@@ -15,6 +15,7 @@ import Stats from './pages/Stats'
 import ExportPage from './pages/Export'
 import LegacyImport from './pages/LegacyImport'
 import OpLog from './pages/OpLog'
+import Workdays from './pages/Workdays'
 
 function RequireAuth({ children }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -49,6 +50,7 @@ export default function App() {
           <Route path="depts" element={<RequireEquip><Depts /></RequireEquip>} />
           <Route path="devices" element={<Devices />} />
           <Route path="members" element={<Members />} />
+          <Route path="workdays" element={<Workdays />} />
           <Route path="users" element={<RequireEquip><Users /></RequireEquip>} />
           <Route path="oplog" element={<RequireEquip><OpLog /></RequireEquip>} />
           <Route path="import-legacy" element={<RequireAdmin><LegacyImport /></RequireAdmin>} />

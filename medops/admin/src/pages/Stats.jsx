@@ -12,6 +12,8 @@ function normCompletion(r) {
     deptName: nz(r.deptName, r.dept_name),
     dueDays: nz(r.dueDays, r.due_days, r.shouldDays, 0),
     signedDays: nz(r.signedDays, r.signed_days, r.doneDays, 0),
+    restSigned: nz(r.restSigned, 0),
+    workMode: r.workMode || 'daily',
     checked: nz(r.checked, r.checkedCount, r.stat_checked, 0),
     ng: nz(r.ng, r.ngCount, r.stat_ng, 0),
     weekSigned: nz(r.weekSigned, r.weeksSigned, r.week_signed, 0),
@@ -97,12 +99,12 @@ export default function Stats() {
       <ErrorTip error={err || deptErr} className="mb-4" />
 
       <div className="card mb-5 p-5">
-        <h3 className="mb-4 font-medium text-slate-700">巡检完成率 <span className="text-sm font-normal text-slate-500">（应巡天数 / 已日签天数 / 台次 / 周签 / 月签）</span></h3>
+        <h3 className="mb-4 font-medium text-slate-700">巡检完成率 <span className="text-sm font-normal text-slate-500">（应巡天数不含休息日 / 已日签天数 / 台次 / 周签 / 月签）</span></h3>
         {!compShown ? <Spinner /> : compShown.length === 0 ? <Empty /> : (
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
-                <tr><th>科室</th><th className="min-w-[220px]">日签进度</th><th>巡检台次</th><th>异常台次</th><th className="min-w-[180px]">周签进度</th><th>月签</th></tr>
+                <tr><th>科室</th><th className="min-w-[220px]" title="只算要求日签的巡检日；休息日不算，休息日有人巡检签了字另外显示">日签进度（巡检日）</th><th>巡检台次</th><th>异常台次</th><th className="min-w-[180px]">周签进度</th><th>月签</th></tr>
               </thead>
               <tbody>
                 {(compRows || []).map(r => (
@@ -113,7 +115,8 @@ export default function Stats() {
                       </span>
                       {r.off && <span className="ml-1 text-xs text-slate-500">（已停用）</span>}
                     </td>
-                    <td><Bar value={r.signedDays} total={r.dueDays} /></td>
+                    <td><Bar value={r.signedDays} total={r.dueDays} />
+                      {(r.workMode === 'workday' || r.restSigned > 0) && !r.total && <div className="mt-0.5 text-xs font-normal text-slate-500">{r.workMode === 'workday' ? '工作日巡检' : ''}{r.restSigned > 0 ? `${r.workMode === 'workday' ? '，' : ''}休息日另签 ${r.restSigned} 天` : ''}</div>}</td>
                     <td className="tabular-nums">{r.checked}</td>
                     <td>{r.ng > 0 ? <span className="font-medium text-red-500 tabular-nums">{r.ng}</span> : <span className="text-slate-500">0</span>}</td>
                     <td><Bar value={r.weekSigned} total={r.weekTotal} color="bg-amber-400" /></td>

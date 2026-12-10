@@ -41,7 +41,7 @@ export function withTreeTotals(rows) {
     const sum = k => sub.reduce((a, x) => a + (+x[k] || 0), 0)
     out.push({ total: true, id: 't' + node.id, deptId: 't' + node.id, depth: node.depth,
       deptName: `${node.deptName} 合计（含下属 ${sub.length - 1} 个）`,
-      dueDays: sum('dueDays'), signedDays: sum('signedDays'), checked: sum('checked'), ng: sum('ng'),
+      dueDays: sum('dueDays'), signedDays: sum('signedDays'), restSigned: sum('restSigned'), checked: sum('checked'), ng: sum('ng'),
       weekSigned: sum('weekSigned'), weekTotal: sum('weekTotal'),
       monthCount: sub.filter(x => x.monthSigned).length, deptCount: sub.length })
   }
