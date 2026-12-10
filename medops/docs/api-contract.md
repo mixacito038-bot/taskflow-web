@@ -69,7 +69,7 @@ H5 启动后所有 today()/wkOf(today())/moOf(today()) 用它（S.date/S.week/S.
 
 数据形状（与 H5 localStorage 结构一致，仅 sign.dataUrl → sign.url）：
 ```
-dept   {id,name,parentId,code,sort,status:'on'|'off',startDate}   # parentId：上级科室 id，'' = 顶层；startDate：应巡起算日 = max(科室起算日, 巡检起算日[系统设置 inspect_start，可空])；科室起算日 = 最早记录早于建科室日时取最早记录，否则取建科室后的第一个周一（当天是周一就是当天）
+dept   {id,name,parentId,code,sort,status:'on'|'off',startDate,work:{mode,modes:[{from,mode}],marks:{日期:{kind,note,by}}}}   # work：巡检日规则（见下面「巡检日与休息日」）； parentId：上级科室 id，'' = 顶层；startDate：应巡起算日 = max(科室起算日, 巡检起算日[系统设置 inspect_start，可空])；科室起算日 = 最早记录早于建科室日时取最早记录，否则取建科室后的第一个周一（当天是周一就是当天）
 device {id,deptId,catName,code,name,model,location,status:'in_use'|...,serial}   # code：必填，「/」= 没有编码（可多台），其他值全院唯一（区分大小写，库里 ux_devices_code 部分唯一索引）；serial：出厂序列号，选填，≤60 字，「/」或空 = 没有/未录（可重复），其他值全院唯一（不区分大小写，程序判重）；两者「无/-/、/／/暂无/不适用/N/A」一律归一为「/」。列表排序：有编码的在前按编码，「/」的在后按名称
         # 有效期三字段 expiryDate/expiryNote/remindDays 只由 /api/admin/devices 返回，
         # H5 侧的 GET /api/devices 不含（H5 的有效期数据走 /api/stats/expiry）
@@ -86,6 +86,7 @@ monthsign {id,deptId,month,sign:{...同上},stat:{checked,ng,weeks},at}
 |---|---|---|
 | GET /api/depts | 登录；按角色过滤 | inspector→deptIds，dept→本科室，equip/admin→全部（含 status，前端自行忽略 off） |
 | GET /api/depts/:id | 登录+范围 | 单科室 |
+| GET /api/work-calendar | 登录 | 全院工作日历 `[{date,kind:'rest'\|'work',name}]`（法定节假日 / 调休上班），手机端判定休息日用 |
 | GET /api/devices?deptId= | 登录+范围 | 该科室设备（品类/台数由前端从列表计算） |
 | GET /api/members?deptId= | 登录+范围 | 签字人名单 |
 | GET /api/records?deptId=&from=&to=&limit=&active= | 登录+范围 | deptId 可省（inspector=其全部科室）；含 sign 但不含图片体。`limit=N`（≤1000）只取最近 N 条、按日期从新到旧返回；`active=1` 只要启用中的科室（手机端「记录」页用） |
@@ -93,13 +94,22 @@ monthsign {id,deptId,month,sign:{...同上},stat:{checked,ng,weeks},at}
 | PUT /api/records/:deptId/:date | inspector+范围 | Body `{checks,notes}` 整体覆盖。拒绝：date>今天(EARLY)、该日已签(LOCKED)、该日所在周已周签(LOCKED)、`signMonthOf(date)` 已月签(LOCKED)、科室已停用(BAD_INPUT)。checks 键须为规范正整数、≤2000 个；只能勾本科室**在用**设备，或这条记录里本来就勾过的设备（当天被调拨/停用的，早上做过的保留） |
 | POST /api/records/:deptId/:date/sign | inspector+范围 | Body `{dataUrl,opinion}`。签字人 = 登录的巡检员本人（不信前端传的姓名）。校验同上+PNG magic bytes+解码≤1MB。落盘后返回完整 record |
 | GET /api/weeksigns?deptId=&from=&to= | 登录+范围 | from/to 匹配 week 字段；from 不是周一时对齐到所在周周一 |
-| POST /api/weeksigns/:deptId/:week/sign | dept+范围 | Body `{memberId,dataUrl,opinion}`，签字人必须是本科室签字人名单里的在用成员。校验：week 是周一(BAD_INPUT)；周一 > 今天(EARLY)；该周**周一到周日 7 天全部已日签**才能签——有已到却没日签的天 → NOT_READY（指明日期），还有没到的天 → EARLY（所以最早在周日签完当天）；(dept,week) 未签过(LOCKED)。stat 服务端重算 |
-| POST /api/monthsigns/:deptId/:month/sign | equip/admin | 签字人 = 登录账号。校验：月份 01–12；`requiredWeeks(month, startDate)` 的周都已周签（= 归属该月、且周日不早于科室 startDate 的周；整个月都在 startDate 以前时 = 全部周，补签以前的月份不放宽）——有该签未签的周 → NOT_READY，最后一周还没结束 → EARLY；月未签过(LOCKED)。stat 按 `monthSpan(month)` 统计（= 各周之和） |
+| POST /api/weeksigns/:deptId/:week/sign | dept+范围 | Body `{memberId,dataUrl,opinion}`，签字人必须是本科室签字人名单里的在用成员。校验：week 是周一(BAD_INPUT)；周一 > 今天(EARLY)；该周的**巡检日全部已日签**才能签（每天巡检的科室 = 周一到周日 7 天；休息日不要求）——有已到却没日签的巡检日 → NOT_READY（指明日期），还有没到的巡检日 → EARLY（所以最早在最后一个巡检日签完当天；周末休息的科室 = 周五）；整周都是休息日 → NOT_READY「不用周签」；(dept,week) 未签过(LOCKED)。stat 服务端重算 |
+| POST /api/monthsigns/:deptId/:month/sign | equip/admin | 签字人 = 登录账号。校验：月份 01–12；`requiredWeeks(month, startDate, due)` 的周都已周签（= 归属该月、周日不早于科室 startDate、且至少有一个巡检日的周；整个月都在 startDate 以前时 = 全部周，补签以前的月份不放宽）——有该签未签的周 → NOT_READY，最后一周还没结束 → EARLY；月未签过(LOCKED)。stat 按 `monthSpan(month)` 统计（= 各周之和） |
 | GET /api/monthsigns?deptId=&year= | 登录+范围 | |
 | GET /api/files/:id | 登录(Bearer或Cookie)+范围 | 流式 PNG，ETag=sha256，Cache-Control: private,max-age=86400 |
 
 **就绪判定**（`period.service.js` 的 weekState/monthState，H5 同名函数同一规则）：
-周签 = 该周 7 天都有已签 record；月签 = 归属该月的全部周都有周签。
+周签 = 该周的巡检日都有已签 record；月签 = 归属该月、有巡检日的全部周都有周签。
+
+**巡检日与休息日**（迁移 011；判定代码 `server/src/services/workday-core.js`，H5 里有逐字相同的一份，test/workday.test.js 检查）：
+某科室某天要不要日签，按顺序第一条命中的说了算：
+1. 科室起算日 startDate 以前 → 不要求（原规则）；
+2. 这一天单独安排了「休息」/「上班」（dept_day_marks，护士长或设备科标）→ 按安排；
+3. 科室巡检日规则（dept_schedules，按生效日期，没有 = 每天）：**每天** → 天天要求（节假日也要）；**工作日** → 跟全院工作日历（work_calendar）：放假的日子不要求、调休上班的日子要求，其余周一到周五要求、周六周日不要求。
+
+休息日：不要求日签、不提醒、不算缺签、不算应巡天数；有人巡检照常能录、能日签（完成率里另计「休息日另签」，月报照常列出、表头标「休」）。
+改动不能让已签的变成缺签：改巡检日规则 / 工作日历 / 单天「上班」会让某个已周签的周（或已月签的月）多出没日签的巡检日 → 409 CONFLICT（提示最早能从哪天起）；已周签 / 已月签的日子不能再单独安排（409）。
 ⚠ 旧版周签只看「已到的天」（周一签完当天就能签本周）、月签只看「已开始的周」，都属于提前签，已废弃。
 
 ## 3. 管理后台（equip/admin；标注 admin 的仅 admin；标注 dept 的护士长也可用、只限本科室）
@@ -125,6 +135,10 @@ users / depts / signs/void / oplog / audit / import/legacy / ams 仍只给 equip
 | GET /api/admin/depts/import-template (equip/admin) | 科室导入模板 xlsx：第 1 张表只有表头「科室名称 / 编码 / 排序 / 状态」，示例与说明在第 2 张表 |
 | POST /api/admin/depts/import (equip/admin) | multipart 上传 xlsx（只读第 1 张表）。按科室名称新增或更新；编码、排序、状态留空 = 已有科室不改动（编码填「无」清空）；新科室默认编码空、排序 0、启用。状态只认 启用 / 停用；排序须为整数；文件内重名、缺名称逐行报错。返回 `{created,updated,errors:[{row,message}]}`，记审计 depts_import |
 | POST /api/admin/depts/batch (equip/admin) | Body `{ids:[...],action:'status'\|'delete',status?:'on'\|'off'}`，ids ≤2000。delete 与单个删除同一规则：有巡检/签字记录、有护士长账号、本科室设备被巡检过的不删，放进 `blocked:[{id,name,reason}]`；能删的连同签字人名单、设备、账号科室关联一起删除。返回 `{updated,deleted,blocked,missing}`，单个事务；记审计 dept_batch_status / dept_batch_delete |
+| PUT /api/admin/depts/:id/schedule (equip/admin) | Body `{mode:'daily'\|'workday', from:'YYYY-MM-DD'}`：从 from 起改巡检日规则（删掉 from 及以后的旧规则再插入）。会让已签的周 / 月缺签 → 409。返回 `{modes,mode}`；记操作日志 dept_schedule。GET /api/admin/depts 每个科室带 `workMode`（今天的规则）、`workNext`（以后才生效的改动或 null） |
+| GET /api/admin/workdays?deptId=&month= (dept 限本科室) | 月历：`{deptId,deptName,month,start,mode,modes,days:[{date,weekday,due,why,label,note,by,mark,cal,mode,beforeStart,signed,locked}],canSchedule}`；why ∈ markWork/markRest/daily/calWork/calRest/weekend/workday；locked = 所在周已周签或所属月已月签 |
+| PUT /api/admin/day-marks (dept 限本科室) | Body `{deptId,date,kind:'rest'\|'work'\|'',note}`，'' = 恢复默认。已锁定的日子 409；改成「上班」会让已签的周缺签 → 409。巡检员不能用。记操作日志 day_mark |
+| GET /api/admin/work-calendar (dept/equip/admin)、PUT (equip/admin) | PUT Body `{from,to,kind:'rest'\|'work'\|'',name}`：一段日期（≤62 天）设为放假 / 调休上班，kind '' = 删除这段；name 必填（删除除外）。只影响巡检日是「工作日」的科室；会让已签的周缺签 → 409。返回 `{...,list}`；记操作日志 work_calendar |
 | GET /api/admin/settings (dept/equip/admin) | `{inspectStart:'YYYY-MM-DD'|null}`：巡检起算日 |
 | PUT /api/admin/settings/inspect-start (equip/admin) | Body `{date:'YYYY-MM-DD'|''}`。空串 = 清除。须为真实日期、**周一**、不晚于本周周一，否则 400 BAD_INPUT。设了之后：这天以前的日子、周、月不提醒（stats/unsigned、手机端提醒）、不算缺签（completion 应巡天数 / 已日签天数 / 周签进度、month-states）；起算日所在月的月签只要求 requiredWeeks，月签统计、月报（monthly.xlsx 的日期列、异常、周签）也从起算日算；整月都在起算日以前的月份照实（按科室自己的起算日）。以前已签的不受影响。记操作日志（系统 / 修改巡检起算日，改前改后）。存于 settings 表（迁移 009） |
 | GET/POST/PATCH/DELETE /api/admin/devices[/:id] (dept 限本科室) | 台账维护。code / serial 判重见 device 定义，重复 → 409 CONFLICT，message 写明被哪个科室的哪台设备占用；PATCH 只在 code / serial 有变化时判重（判重之前录入的重号不挡别的编辑，体检会列出）。有效期入参 `{expiryDate,expiryNote,remindDays}`：日期须为真实存在的 `YYYY-MM-DD`（空串=不适用）且年份 ∈ [1970, 今年+30]（挡两位年份误输入与 2026→2062 手滑），remindDays 为 0～365 的整数，非法→400 BAD_INPUT。DELETE depts 时若本科室设备被任何巡检记录引用→409（设备可跨科室调拨，不能只看本科室有无 records）。status 只能是 in_use/repair/retired/scrapped，其它值 400（报错里带上原值）。DELETE devices：被巡检记录引用→409 CONFLICT，message 写明记录天数、最近日期，并提示改为停用/报废（作废签字不删巡检记录）；删除成功记审计 device_delete |
@@ -141,12 +155,12 @@ users / depts / signs/void / oplog / audit / import/legacy / ams 仍只给 equip
 | 端点 | 说明 |
 |---|---|
 | GET /api/stats/unsigned | → `{days:[{deptId,date}...最近7天未日签，不早于科室起算日，无在用设备的科室不算], weeks:[{deptId,week}上周及更早未周签，最多 12 周], months:[{deptId,month}最后一周已结束、覆盖范围内有记录、未月签的月，最多 12 个月]}`。只含启用中的科室 |
-| GET /api/stats/completion?month=&deptId= | 按科室（每行带 parentId，后台按科室树排序并给有下属的科室加「合计」行）：应巡天数（从科室起算日算）/已日签天数/巡检台次/异常台次/周签进度（分母=requiredWeeks：起算日及以后的周）/月签状态/deptStatus。全院范围含「该月有记录」的停用科室 |
+| GET /api/stats/completion?month=&deptId= | 按科室（每行带 parentId，后台按科室树排序并给有下属的科室加「合计」行）：应巡天数（从科室起算日算，只算巡检日）/已日签天数（只算巡检日；休息日签了的另给 restSigned）/workMode/巡检台次/异常台次/周签进度（分母=requiredWeeks：起算日及以后的周）/月签状态/deptStatus。全院范围含「该月有记录」的停用科室 |
 | GET /api/stats/ng?from=&to=&deptId=&sign= | 异常明细：[{date,deptId,deptName,deviceCode,deviceName,catName,deviceStatus,note,inspectorName,signed,signVoided}]。列出巡检员记下的全部 ng 结果（作废日签不删结果）；signed=当天是否已日签，signVoided=未签且这天的日签被作废过（据审计 sign_void）；deviceStatus=设备现在的状态。sign 可选 signed/unsigned 只看已日签/未日签，其它值 400；日期须为 YYYY-MM-DD |
 | GET /api/stats/signatures?month= | 各科室签字人 × 日/周/月签次数 |
 | GET /api/stats/expiry?all=&deptId= | 有效期清单：`[{deviceId,deptId,deptName,code,name,catName,location,expiryDate,expiryNote,level,days,remindDays}]`。level ∈ expired/soon/ok；默认只回 expired+soon，`all=1` 回全部已设有效期的。按紧急度→剩余天数→科室→编码排序。全角色可访问（巡检员也要看到本科室），范围由 visibleDeptIds 收窄 |
 | GET /api/stats/expiry/summary | → `{expired,soon,total}`，首页角标用 |
-| GET /api/stats/month-states?months=YYYY-MM,… | 各科室月度状态一次取齐（≤12 个月，全角色，范围由 visibleDeptIds 收窄；全院范围只含启用中的科室）。每项 `{deptId,month,weeks（=requiredWeeks，月签要求的周）,allWeeks（该月全部周）,start（科室 startDate）,span（=weeks[0]～该月最后一周周日；台次/异常/日签/应巡天数都只算这个范围，起算日以前当作未启用）,signedWeeks,miss,missDue,openWeeks,checked,ng,dsign,dueDays,span:{from,to},ms,started,ended,ready,locked}`，口径与 H5 `monthState` 逐项一致（台次按月签覆盖范围 monthSpan；`ended`=覆盖范围最后一天已过；`ms`=月签 JSON 或 null）。手机端设备科首页 / 提醒用，替代逐科室查询 |
+| GET /api/stats/month-states?months=YYYY-MM,… | 各科室月度状态一次取齐（≤12 个月，全角色，范围由 visibleDeptIds 收窄；全院范围只含启用中的科室）。每项 `{deptId,month,weeks（=requiredWeeks，月签要求的周）,allWeeks（该月全部周）,start（科室 startDate）,span（=weeks[0]～该月最后一周周日；台次/异常/日签/应巡天数都只算这个范围，起算日以前当作未启用）,signedWeeks,miss,missDue,openWeeks,checked,ng,dsign（巡检日已日签）,rsign（休息日有人签的天数）,dueDays（到今天为止的巡检日天数）,span:{from,to},ms,started,ended,ready,locked}`，口径与 H5 `monthState` 逐项一致（台次按月签覆盖范围 monthSpan；`ended`=覆盖范围最后一天已过；`ms`=月签 JSON 或 null）。手机端设备科首页 / 提醒用，替代逐科室查询 |
 | GET /api/export/monthly-tree.xlsx?deptId=&month= | 合并月报：deptId 及其全部下属（护士长只含自己范围）一个 Excel：第 1 张「汇总」（各科室 + 合计的应巡天数、已日签、台次、异常、周签、月签，下属缩进），后面每个科室各自的「科室名·巡检记录 / 异常清单 / 签字」。根科室不在范围 → 403 |
 | GET /api/export/monthly.xlsx?deptId=&month= | exceljs 生成：设备×日期矩阵(✓/✗/空) + 异常清单 + 三级签名图(嵌图)。矩阵设备行 = 该月在本科室实际巡检过的设备（调走的注明现属科室）∪ 本科室当前在用、该月前已建档、且该月没在别的科室被巡检的设备。文件名 `巡检月报_科室_月份.xlsx`（filename*） |
 | GET /api/export/ng.xlsx?from=&to=&deptId=&sign= | 异常清单表，deptId、sign 可选（同 /api/stats/ng）；末两列「当日签字」「设备现状」 |
